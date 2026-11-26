@@ -147,12 +147,15 @@ class Frontdoor:
             tok = secrets.token_hex(3)
             self.pending = {"token": tok, "action": a, "by": by, "heard": heard, "expires": self.clock() + CONFIRM_TTL_S}
             return C.reply(rid, "confirm", "%s? Say yes to go ahead, or no to cancel." % self._describe(a), action=a, by=by, token=tok, heard=heard)
+        prev = self.current
+        self.current = {"job": None, "action": a}                              # set BEFORE the job starts: a fast job can finish before start() returns (_status adopts the id)
         try:
             job = self.runner.start(a)
         except (J.JobError, C.ContractError) as e:
+            self.current = prev
             return C.reply(rid, "error", e.args[0], action=a, by=by, heard=heard,
                            error={"code": getattr(e, "code", "BAD_REQUEST"), "title": e.args[0], "detail": getattr(e, "detail", ""), "hint": getattr(e, "hint", "")})
-        self.current = {"job": job, "action": a}
+        self.current["job"] = job
         if kind == "move_by":
             self.last_move = {k: a[k] for k in ("dx", "dy", "dz")}
         return C.reply(rid, "started", "%s: started." % self._describe(a), action=a, job=job, by=by, heard=heard)
@@ -253,6 +256,8 @@ class Frontdoor:
     # ---- what happened to the job (called from the job thread) ----
     def _status(self, p):
         cur = self.current
+        if cur and cur["job"] is None:                                         # the first status of the job just started is its "queued"
+            cur["job"] = p["job"]
         if cur and p["job"] == cur["job"] and p["status"] in ("done", "failed", "stopped"):
             a = cur["action"]
             if a["action"] in ("fetch_key", "return_key"):

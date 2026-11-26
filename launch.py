@@ -75,6 +75,8 @@ def main():
     ap.add_argument("--exe-baud", type=int, default=115200)
     ap.add_argument("--exe-args", default="", help="pass the inputs as arguments after the exe's path ({json_file}, {json}, {baud}, {port}); default: on stdin (JSON, baud, port), as the real exe expects")
     a = ap.parse_args()
+    if a.exe:
+        a.exe = os.path.abspath(a.exe)                  # Windows cannot start a relative path written with forward slashes
     if a.fake_exe and not a.exe:
         a.exe, a.exe_args = sys.executable, '"%s" {json_file} {baud} {port}' % os.path.join(ROOT, "tools", "fake_sam_exe.py")
         a.exe_port = a.exe_port or "FAKE"

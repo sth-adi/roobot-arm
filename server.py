@@ -549,7 +549,7 @@ def main():
     if args.ai == "exe":
         if not args.exe:
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
-        exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud,
+        exe_opts = {"cmd": [os.path.abspath(args.exe)] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud,
                     "stdin": None if args.exe_args.strip() else "{json}\n{baud}\n{port}\n"}
     _hub["url"] = args.hub_url
     _front["door"], _front["mode"] = make_front(args.ai, args.hub_url, exe_opts), args.ai

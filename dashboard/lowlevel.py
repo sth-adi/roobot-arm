@@ -216,7 +216,7 @@ class ExeSender:
                 twin_thread.start()
             try:
                 tool = {"grab": 1, "release": 0}.get(step.get("action"), self.tool)
-                if tool != self.tool or not self._still(pose, step):
+                if step.get("force") or tool != self.tool or not self._still(pose, step):      # "force": send it even when it looks like no move (home)
                     self._run_exe(self.instruction(pose, step, tool))
                 self.tool = tool
             except BackendError:

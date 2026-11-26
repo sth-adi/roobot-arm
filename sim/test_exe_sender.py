@@ -66,6 +66,15 @@ class ExeSenderTests(unittest.TestCase):
         self.assertEqual(msg["Tool"], 0)
         self.assertEqual(msg["AngleLimits"]["S3"], {"Min": 0, "Max": 180})
 
+    def test_a_move_to_where_the_arm_is_believed_to_be_is_skipped_unless_forced(self):
+        r = Recorder()
+        sender(r).run([step(0, 250, 200)], "j")                                       # HOME is (0, 250, 200): no move, no exe run
+        self.assertEqual(len(r.calls), 0)
+        r = Recorder()
+        sender(r).run([dict(step(0, 250, 200), force=True), step(0, 250, 200)], "j")   # forced: sent once; the next identical step is still skipped
+        self.assertEqual(len(r.calls), 1)
+        self.assertEqual(r.calls[0][1]["StartPoint"], r.calls[0][1]["EndPoint"])
+
     def test_the_temp_file_is_removed_afterwards(self):
         paths = []
 

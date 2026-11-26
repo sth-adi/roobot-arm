@@ -64,6 +64,13 @@ def go(r, action):
 
 
 class Happy(unittest.TestCase):
+    def test_go_home_first_step_is_forced_so_the_exe_sender_sends_it_even_from_home(self):
+        r = runner(Arm())                                                              # the arm is believed to be at home
+        steps = r._plan({"action": "go_home"})[0]["steps"]
+        self.assertTrue(steps[0].get("force"))
+        self.assertFalse(any(st.get("force") for st in steps[1:]))
+        self.assertFalse(r._plan({"action": "move_by", "dx": 5, "dy": 0, "dz": 0})[0]["steps"][0].get("force"))   # only home is forced
+
     def test_fetch_reports_every_step_and_finishes(self):
         arm = Arm()
         seen = []

@@ -117,7 +117,10 @@ class JobRunner:
         if kind == "return_key":
             return R.return_route(self.store, a["key"], pose, self.limits), "box %s" % a["key"]
         if kind == "go_home":
-            return R.home_route(self.store, pose, self.limits), None
+            route = R.home_route(self.store, pose, self.limits)
+            if route["steps"]:
+                route["steps"][0]["force"] = True              # send it even if we believe the arm is already there: we cannot see where it really is
+            return route, None
         if kind == "move_by":
             v = self.store.constants()["speed_mm_s"]
             step = R._step(pose["x"] + a["dx"], pose["y"] + a["dy"], pose["z"] + a["dz"], pose["angle"], v, "nudge")

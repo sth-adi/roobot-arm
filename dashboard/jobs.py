@@ -32,7 +32,7 @@ except ImportError:                                    # imported as dashboard.j
 
 SOFT = {"NOT_REACHED", "ARM_STALLED", "BUSY", "BAD_ANSWER"}      # the only faults the AI is asked about
 NEAR_MM = 15.0                                                   # "over the tray" means within this distance in x and y
-JOB_ACTIONS = ("fetch_key", "return_key", "go_home", "move_by", "magnet")
+JOB_ACTIONS = ("fetch_key", "return_key", "go_home", "move_by", "move_to", "magnet")
 
 
 class JobError(ValueError):
@@ -97,7 +97,7 @@ class JobRunner:
     @staticmethod
     def _describe(a):
         return {"fetch_key": "Fetch key %s" % a.get("key"), "return_key": "Return key %s" % a.get("key"), "go_home": "Go home",
-                "move_by": "Nudge the arm", "magnet": "Magnet %s" % ("on" if a.get("on") else "off")}[a["action"]]
+                "move_by": "Nudge the arm", "move_to": "Move to (%.0f, %.0f, %.0f)" % (a.get("x", 0), a.get("y", 0), a.get("z", 0)), "magnet": "Magnet %s" % ("on" if a.get("on") else "off")}[a["action"]]
 
     # ---- the work ----
     def _pose(self):
@@ -121,6 +121,9 @@ class JobRunner:
         if kind == "move_by":
             v = self.store.constants()["speed_mm_s"]
             step = R._step(pose["x"] + a["dx"], pose["y"] + a["dy"], pose["z"] + a["dz"], pose["angle"], v, "nudge")
+            return R._finish(self.store, [step], pose, None, self.limits), None
+        if kind == "move_to":                                  # absolute point from the person's own numbers; same reach and box checks as a nudge
+            step = R._step(a["x"], a["y"], a["z"], a.get("angle", pose["angle"]), self.store.constants()["speed_mm_s"], "move to point")
             return R._finish(self.store, [step], pose, None, self.limits), None
         step = R._step(pose["x"], pose["y"], pose["z"], pose["angle"], self.store.constants()["speed_mm_s"], "magnet " + ("on" if a["on"] else "off"),
                        "grab" if a["on"] else "release")

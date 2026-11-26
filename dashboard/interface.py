@@ -65,7 +65,15 @@ class Frontdoor:
                 return self._answer_pending(rid, self.pending["token"], True)
             if ws and ws & NO and len(ws) <= 4:
                 return self._answer_pending(rid, self.pending["token"], False)
+        try:
+            direct = C.parse_move_to(text)                                      # "move to x 100 y 250 z 80": the person's numbers, no AI involved
+        except C.ContractError as e:
+            return C.reply(rid, "question", "%s." % e, heard=text)
+        if direct is not None:
+            return self._dispatch(rid, direct, "coordinates", text, confirm=self.confirm_text)
         d = self.decide(text, self._state())
+        if d.get("action") == "move_to":                                        # the AI never writes coordinates
+            d = {"action": "ask", "question": "Say the point yourself, like: move to x 100 y 250 z 80.", "by": d.get("by", "keywords")}
         by = d.pop("by", "keywords")
         for k in ("ai_error", "model", "ms", "raw"):
             d.pop(k, None)

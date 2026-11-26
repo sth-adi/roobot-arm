@@ -71,6 +71,7 @@ def server_stamp(path=None):
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 64 * 1024
 MAX_DOOR_BODY = 8 * 1024
+_hub = {"url": "http://127.0.0.1:8765"}          # where the dashboard hub is, for /arm/link
 _front = {"door": None, "mode": "off"}       # the arm's front door (dashboard/interface.py), built by main() / make_front() - buttons and AI requests both go through it
 STALE_S = 1.5   # no input newer than this = the sender is gone
 
@@ -294,6 +295,23 @@ def _door(method, path, body=b""):
     return code, out
 
 
+def arm_link():
+    """Facts for the page's status line: which arm it drives and whether that arm can really move.
+    state: virtual | exe | off | hub_down | no_board | safe | armed. Read-only; arming stays a deliberate press in the hub."""
+    mode = _front["mode"]
+    if mode != "hub":
+        return {"mode": mode, "state": {"virtual": "virtual", "exe": "exe"}.get(mode, "off")}
+    try:
+        st = json.loads(urllib.request.urlopen(_hub["url"] + "/api/status", timeout=1.5).read())
+    except Exception:
+        return {"mode": mode, "state": "hub_down"}
+    usb = st.get("usb") or {}
+    board = bool(usb.get("port")) and usb.get("phase") not in ("waiting", "busy", "off", "suspended")
+    armed = bool(st.get("armed"))
+    return {"mode": mode, "state": ("armed" if armed else "safe") if board else "no_board", "armed": armed,
+            "board": board, "port": usb.get("port"), "usb": usb.get("phase")}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "RobotArm/0.1"
 
@@ -354,6 +372,8 @@ class Handler(BaseHTTPRequestHandler):
             self._file("index.html", "text/html; charset=utf-8")
         elif self.path == "/Noah.png":
             self._file("Noah.png", "image/png")
+        elif self.path == "/arm/link":
+            self._send(200, arm_link())
         elif self.path.startswith("/arm/") or self.path == "/arm":
             self._send(*_door("GET", self.path))
         elif self.path == "/stream":
@@ -530,6 +550,7 @@ def main():
         if not args.exe:
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
         exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud}
+    _hub["url"] = args.hub_url
     _front["door"], _front["mode"] = make_front(args.ai, args.hub_url, exe_opts), args.ai
     print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for the dashboard" % (args.exe, args.exe_port or "?", args.exe_baud), "hub": "the dashboard hub's arm at %s (the real arm follows in mirror mode when ARMED)" % args.hub_url,
                                     "virtual": "virtual arm (nothing real can move)", "off": "off"}[args.ai])

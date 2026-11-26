@@ -117,6 +117,11 @@
         </div>
 
         <div class="status-row">
+            <span>Robot link</span>
+            <strong id="robotLink">Checking...</strong>
+        </div>
+
+        <div class="status-row">
             <span>Operating mode</span>
             <strong id="mode">Unknown</strong>
         </div>
@@ -464,8 +469,29 @@
         }
     }
 
+    // Which arm this page drives and whether it can really move. Read-only: arming is a deliberate press in the hub.
+    async function refreshRobotLink() {
+        const el = document.getElementById("robotLink");
+        let text = "Unknown", colour = "#64748b";
+        try {
+            const l = await (await fetch("/arm/link", { cache: "no-store" })).json();
+            ({
+                armed:    () => { text = "Robot connected and ARMED (" + l.port + ")"; colour = "#15803d"; },
+                safe:     () => { text = "Robot connected, output SAFE: arm it in the hub to move it (" + l.port + ")"; colour = "#b45309"; },
+                no_board: () => { text = "Waiting for the robot: plug it in (it connects by itself)"; colour = "#b45309"; },
+                hub_down: () => { text = "Dashboard hub not reachable"; colour = "#dc2626"; },
+                virtual:  () => { text = "Virtual arm only (nothing real can move)"; },
+                exe:      () => { text = "Real arm through Sam's exe"; colour = "#15803d"; },
+                off:      () => { text = "Arm control is off"; }
+            }[l.state] || (() => {}))();
+        } catch (e) { text = "Server not reachable"; colour = "#dc2626"; }
+        el.textContent = text;
+        el.style.color = colour;
+    }
+
     async function refreshAll() {
         await Promise.all([
+            refreshRobotLink(),
             checkConnection(),
             refreshStatus(),
             refreshMode()

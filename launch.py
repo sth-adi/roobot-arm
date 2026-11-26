@@ -73,10 +73,10 @@ def main():
     ap.add_argument("--fake-exe", action="store_true", help="use tools/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
     ap.add_argument("--exe-port", default="", help="the board's COM port, passed to the exe")
     ap.add_argument("--exe-baud", type=int, default=115200)
-    ap.add_argument("--exe-args", default="{json_file} {baud} {port}", help="how the exe is called after its path: {json_file}, {json}, {baud}, {port}")
+    ap.add_argument("--exe-args", default="", help="extra arguments after the exe's path (Sam's V2 takes none: the JSON, baud and port go on its standard input)")
     a = ap.parse_args()
     if a.fake_exe and not a.exe:
-        a.exe, a.exe_args = sys.executable, '"%s" {json_file} {baud} {port}' % os.path.join(ROOT, "tools", "fake_sam_exe.py")
+        a.exe, a.exe_args = sys.executable, '"%s"' % os.path.join(ROOT, "tools", "fake_sam_exe.py")
         a.exe_port = a.exe_port or "FAKE"
     py = sys.executable
     kids = []

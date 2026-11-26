@@ -1,8 +1,8 @@
 """A stand-in for Sam's exe, for testing everything else while we do not have the real one.
 
-    python tools/fake_sam_exe.py <instructions.json | json text> <baud> <port> [--speedup N] [--fail-port NAME]
+    echo '<json> 115200 COM5' | python tools/fake_sam_exe.py [--speedup N] [--fail-port NAME]
 
-It behaves the way we ASSUME his exe does (see ExeSender in dashboard/lowlevel.py): it reads his start-point/end-point JSON (or his angle-list form),
+It behaves the way Sam's V2 source does (see ExeSender in dashboard/lowlevel.py): the JSON, the baud rate and the port come on STANDARD INPUT, in that order. It reads his start-point/end-point JSON (or his angle-list form),
 checks it, "plans" the straight line with our own planner (so an unreachable point fails, as his IK would), waits as long as the move would take, prints
 what it did and exits 0. A bad instruction exits 2 and says why. It touches no hardware: the COM port is only echoed.
 """
@@ -22,12 +22,17 @@ def fail(msg):
     sys.exit(2)
 
 
-def load(arg):
-    text = open(arg).read() if os.path.isfile(arg) else arg
+def read_input():
+    """Standard input as Sam's main() reads it: one JSON value, then the baud rate, then the port name."""
+    text = sys.stdin.read()
     try:
-        return json.loads(text)
+        msg, end = json.JSONDecoder().raw_decode(text.lstrip())
     except ValueError as e:
-        fail("the instructions are not valid JSON (%s)" % e)
+        fail("Invalid JSON: %s" % e)
+    rest = text.lstrip()[end:].split()
+    if len(rest) < 2 or not rest[0].isdigit():
+        fail("Failed to read the baud rate or serial port")
+    return msg, int(rest[0]), rest[1]
 
 
 def point(d, name):
@@ -40,16 +45,13 @@ def point(d, name):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("instructions")
-    ap.add_argument("baud", type=int)
-    ap.add_argument("port")
     ap.add_argument("--speedup", type=float, default=1.0, help="wait this many times shorter than the real move would take")
     ap.add_argument("--fail-port", help="act as if this port cannot be opened")
     a = ap.parse_args()
+    msg, a.baud, a.port = read_input()
     if a.fail_port and a.port == a.fail_port:
         print("ERROR: could not open %s" % a.port)
         sys.exit(3)
-    msg = load(a.instructions)
     if isinstance(msg, list):                                     # his first form: a timed list of joint angles
         try:
             rows = [(float(r["Millis"]), [float(r["S%d" % j]) for j in (1, 2, 3, 4)]) for r in msg]
@@ -71,6 +73,15 @@ def main():
             plan = planner.plan(start, end, speed_mm_s=speed)
         except planner.PlanError as e:
             fail("%s: %s" % (e.title, e.detail))
+        lim = msg.get("AngleLimits")
+        if lim is not None:                                       # his code treats any AngleLimits it is given as hard limits: 0/0 rejects every move
+            try:
+                if any(lim[j]["Min"] > lim[j]["Max"] for j in ("S1", "S2", "S3", "S4")):
+                    fail("Joint limits must be finite and minimum cannot exceed maximum")
+                if all(lim[j]["Min"] == lim[j]["Max"] == 0 for j in ("S1", "S2", "S3", "S4")):
+                    fail("S1 angle is outside configured limits [0, 0] degrees (AngleLimits of all 0/0 reject every move: leave AngleLimits out instead)")
+            except (TypeError, KeyError):
+                fail("AngleLimits must contain Min and Max for S1, S2, S3 and S4")
         tool = msg.get("Tool", 0)
         if tool not in (0, 1, True, False):
             fail("Tool must be 0 or 1")

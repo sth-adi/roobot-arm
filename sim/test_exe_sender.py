@@ -32,13 +32,14 @@ class FakeTwin:
 
 
 class Recorder:
-    """A fake exe runner: remembers every JSON it was given (read from the temp file, as the real exe would)."""
+    """A fake exe runner: remembers every JSON it was given. Sam's V2 reads standard input: the JSON, then the baud rate, then the port."""
     def __init__(self, code=0, out="", delay=0.0):
         self.calls, self.code, self.out, self.delay = [], code, out, delay
 
-    def __call__(self, argv, timeout_s, stopped):
-        with open(argv[1]) as f:
-            self.calls.append((argv, json.load(f)))
+    def __call__(self, argv, timeout_s, stopped, stdin_text=None):
+        msg, end = json.JSONDecoder().raw_decode(stdin_text)
+        baud, port = stdin_text[end:].split()
+        self.calls.append((argv, msg, baud, port))
         end = time.time() + self.delay
         while time.time() < end and not stopped():
             time.sleep(0.01)
@@ -46,33 +47,38 @@ class Recorder:
 
 
 def sender(runner, twin=None, **kw):
-    return LL.ExeSender(["sam.exe", "{json_file}", "{baud}", "{port}"], lambda: dict(HOME), twin=twin, baud=115200, port="COM5", runner=runner, **kw)
+    return LL.ExeSender(["sam.exe"], lambda: dict(HOME), twin=twin, baud=115200, port="COM5", runner=runner, **kw)
 
 
 class ExeSenderTests(unittest.TestCase):
-    def test_each_step_is_one_run_of_the_exe_with_his_start_end_json_and_the_arguments_in_order(self):
+    def test_each_step_is_one_run_of_the_exe_with_his_start_end_json_then_baud_and_port_on_standard_input(self):
         r = Recorder()
         s = sender(r)
         done = []
         s.run([step(10, 250, 200, 0), step(10, 250, 150, -90, speed=10)], "j", lambda i, st: done.append(i))
         self.assertEqual(done, [0, 1])
-        argv, msg = r.calls[0]
-        self.assertEqual((argv[0], argv[2], argv[3]), ("sam.exe", "115200", "COM5"))
+        argv, msg, baud, port = r.calls[0]
+        self.assertEqual((argv, baud, port), (["sam.exe"], "115200", "COM5"))
         self.assertEqual(msg["StartPoint"], {"x": 0.0, "y": 250.0, "z": 200.0, "toolDegrees": 0.0})
         self.assertEqual(msg["EndPoint"], {"x": 10, "y": 250, "z": 200, "toolDegrees": 0.0})
         self.assertEqual(r.calls[1][1]["StartPoint"], {"x": 10, "y": 250, "z": 200, "toolDegrees": 0.0})      # each move starts where the last one ended
         self.assertEqual((r.calls[1][1]["EndPoint"]["toolDegrees"], r.calls[1][1]["speed"]), (-90, 10))
-        self.assertEqual(sorted(msg), ["AngleLimits", "EndPoint", "SamplesPerMM", "StartPoint", "Tool", "speed"])
+        self.assertEqual(sorted(msg), ["EndPoint", "SamplesPerMM", "StartPoint", "Tool", "speed"])     # no AngleLimits unless set: his code takes 0/0 as hard limits
         self.assertEqual(msg["Tool"], 0)
-        self.assertEqual(msg["AngleLimits"]["S3"], {"Min": 0, "Max": 0})
+
+    def test_angle_limits_are_sent_only_when_asked_for(self):
+        r = Recorder()
+        lim = {j: {"Min": 0, "Max": 180} for j in ("S1", "S2", "S3", "S4")}
+        sender(r, limits=lim).run([step(10, 250, 200)], "j")
+        self.assertEqual(r.calls[0][1]["AngleLimits"]["S3"], {"Min": 0, "Max": 180})
 
     def test_the_temp_file_is_removed_afterwards(self):
         paths = []
 
-        def runner(argv, t, stopped):
+        def runner(argv, t, stopped, stdin_text=None):
             paths.append(argv[1])
             return 0, ""
-        sender(runner).run([step(10, 250, 200)], "j")
+        LL.ExeSender(["sam.exe", "{json_file}"], lambda: dict(HOME), runner=runner).run([step(10, 250, 200)], "j")
         self.assertFalse(os.path.exists(paths[0]))
 
     def test_the_twin_runs_the_same_steps(self):
@@ -83,7 +89,7 @@ class ExeSenderTests(unittest.TestCase):
     def test_the_magnet_goes_in_as_Tool_0_or_1_and_a_grab_in_place_is_still_a_run(self):
         r = Recorder()
         sender(r).run([step(10, 250, 200), step(10, 250, 150), step(10, 250, 150, action="grab"), step(10, 250, 200), step(10, 250, 150), step(10, 250, 150, action="release")], "j")
-        self.assertEqual([m["Tool"] for _, m in r.calls], [0, 0, 1, 1, 1, 0])
+        self.assertEqual([c[1]["Tool"] for c in r.calls], [0, 0, 1, 1, 1, 0])
 
     def test_a_failing_exe_ends_the_run_with_its_output_and_stops_the_twin(self):
         twin = FakeTwin()
@@ -95,11 +101,11 @@ class ExeSenderTests(unittest.TestCase):
 
     def test_a_timeout_is_a_soft_not_reached(self):
         with self.assertRaises(LL.BackendError) as cm:
-            sender(lambda argv, t, stopped: (None, "")).run([step(10, 250, 200)], "j")
+            sender(lambda argv, t, stopped, stdin_text=None: (None, "")).run([step(10, 250, 200)], "j")
         self.assertEqual(cm.exception.code, "NOT_REACHED")
 
     def test_a_missing_exe_says_so(self):
-        def runner(argv, t, stopped):
+        def runner(argv, t, stopped, stdin_text=None):
             raise FileNotFoundError(argv[0])
         with self.assertRaises(LL.BackendError) as cm:
             sender(runner).run([step(10, 250, 200)], "j")
@@ -123,16 +129,16 @@ class ExeSenderTests(unittest.TestCase):
         except LL.BackendError as e:
             return e
 
-    def test_the_real_process_runner_starts_the_exe_with_the_json_file_baud_and_port(self):
+    def test_the_real_process_runner_feeds_the_exe_its_json_baud_and_port_on_standard_input(self):
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "fake_exe.py")
             out = os.path.join(d, "seen.json")
             with open(fake, "w") as f:
-                f.write("import json,sys\nj=json.load(open(sys.argv[1]))\njson.dump([j['EndPoint']['x'],sys.argv[2],sys.argv[3]],open(%r,'w'))\n" % out)
-            s = LL.ExeSender([sys.executable, fake, "{json_file}", "{baud}", "{port}"], lambda: dict(HOME), baud=9600, port="COM7")
+                f.write("import json,sys\nt=sys.stdin.read()\nj,e=json.JSONDecoder().raw_decode(t)\nb,p=t[e:].split()\njson.dump([j['EndPoint']['x'],b,p,len(sys.argv)],open(%r,'w'))\n" % out)
+            s = LL.ExeSender([sys.executable, fake], lambda: dict(HOME), baud=9600, port="COM7")
             s.run([step(42, 250, 200)], "j")
             with open(out) as f:
-                self.assertEqual(json.load(f), [42, "9600", "COM7"])
+                self.assertEqual(json.load(f), [42, "9600", "COM7", 1])
             bad = os.path.join(d, "bad.py")
             with open(bad, "w") as f:
                 f.write("import sys\nprint('port busy')\nsys.exit(3)\n")
@@ -151,7 +157,7 @@ class ExeSenderTests(unittest.TestCase):
 
     def test_the_stand_in_exe_accepts_a_good_move_and_fails_an_unreachable_one_like_the_real_one_should(self):
         fake = os.path.join(ROOT, "tools", "fake_sam_exe.py")
-        cmd = [sys.executable, fake, "{json_file}", "{baud}", "{port}", "--speedup", "100"]
+        cmd = [sys.executable, fake, "--speedup", "100"]
         done = []
         LL.ExeSender(cmd, lambda: dict(HOME), port="COM5").run([step(20, 250, 200)], "j", lambda i, st: done.append(i))
         self.assertEqual(done, [0])
@@ -162,6 +168,22 @@ class ExeSenderTests(unittest.TestCase):
         with self.assertRaises(LL.BackendError) as cm:                          # a port that cannot be opened
             LL.ExeSender(cmd + ["--fail-port", "COM9"], lambda: dict(HOME), port="COM9").run([step(20, 250, 200)], "j")
         self.assertIn("COM9", cm.exception.detail)
+
+    def test_the_stand_in_rejects_what_sams_code_rejects_all_zero_limits_and_input_given_as_arguments(self):
+        fake = os.path.join(ROOT, "tools", "fake_sam_exe.py")
+        import subprocess
+        msg = {"StartPoint": {"x": 0, "y": 250, "z": 200, "toolDegrees": 0}, "EndPoint": {"x": 10, "y": 250, "z": 200, "toolDegrees": 0}, "speed": 30, "SamplesPerMM": 1000}
+
+        def run(text, *args):
+            return subprocess.run([sys.executable, fake, "--speedup", "1000"] + list(args), input=text, capture_output=True, text=True)
+        self.assertEqual(run(json.dumps(msg) + "\n115200\nCOM5\n").returncode, 0)
+        zero = dict(msg, AngleLimits={j: {"Min": 0, "Max": 0} for j in ("S1", "S2", "S3", "S4")})
+        r = run(json.dumps(zero) + "\n115200\nCOM5\n")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("configured limits", r.stdout)
+        ok = dict(msg, AngleLimits={j: {"Min": 0, "Max": 180} for j in ("S1", "S2", "S3", "S4")})
+        self.assertEqual(run(json.dumps(ok) + "\n115200\nCOM5\n").returncode, 0)
+        self.assertEqual(run("").returncode, 2)                                  # nothing on standard input
 
 
 if __name__ == "__main__":

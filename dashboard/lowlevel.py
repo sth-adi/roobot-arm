@@ -10,8 +10,8 @@ JsonSender  the JSON hand-over in the architecture sketch. PLACEHOLDER: Sam has 
             POST <url>/step {step message} -> {"accepted": true} or {"accepted": false, "error": {"code", "title", "detail"}}
             GET  <url>/status -> {"state": "idle" | "moving" | "error", "step": n, "error": {...}}
             POST <url>/stop {} -> {}
-ExeSender   Sam's exe: one run per step. His three inputs are the instructions JSON, the baud rate and the port; the JSON we send is his "start point and
-            end point" form (StartPoint / EndPoint {x, y, z, toolDegrees}, speed, SamplesPerMM, AngleLimits). A "twin" (a virtual arm) runs the same
+ExeSender   Sam's exe: one run per step. His three inputs (the instructions JSON, the baud rate and the port) go on his STANDARD INPUT; the JSON we send is his "start point and
+            end point" form (StartPoint / EndPoint {x, y, z, toolDegrees}, speed, SamplesPerMM, Tool; AngleLimits only if set). A "twin" (a virtual arm) runs the same
             steps alongside so the dashboard can show what the AI is doing (server.py --ai exe; the hub copies the twin's pose onto its viewer).
 HubSender   the same three calls, but to the dashboard hub (dashboard/hub.py: /api/step, /api/step/status, /api/step/stop). The hub's virtual arm is the
             brain; with mirror mode ARMED the real arm's board follows it, so the end-user page moves the real arm exactly as the dashboard does.
@@ -152,22 +152,25 @@ def hub_pose(url, timeout=1.5, http=None):
 
 
 class ExeSender:
-    """Drive the real arm through Sam's exe, one run of the exe per step. UNCONFIRMED against the real exe: how it is started, what it prints and how it is
-    stopped are assumptions (see the questions in the README) and all live in ONE place: cmd, the argument template.
-      cmd           the command as a list; "{json_file}" (a temp file holding the instructions), "{json}" (the same text), "{baud}" and "{port}" are filled in.
-                    e.g. ["C:/arm/sam.exe", "{json_file}", "{baud}", "{port}"]. Exit code 0 = the move is done; anything else = it failed (its output is the detail).
+    """Drive the real arm through Sam's exe, one run of the exe per step. Checked against his source (UWE RArm.zip, his commit "V2", 20 Nov):
+    his main() reads STANDARD INPUT, not arguments: one JSON value, then the baud rate, then the port name (whitespace separated). It exits 0 when every
+    packet was acknowledged and 1 for anything else, with the reason on stderr ("Invalid instructions: ...", "Connection failed: ..."). Still assumed: how it is
+    stopped (we kill the process) and that his toolDegrees and speed conventions match ours. The way it is called lives in ONE place: cmd and stdin.
+      cmd           the command as a list, e.g. ["C:/arm/sam_arm.exe"]; any "{json_file}", "{json}", "{baud}" or "{port}" in it is filled in (his version takes none).
+      stdin         what is written to its standard input: "{json}", "{baud}" and "{port}" are filled in. Default: the JSON, the baud rate and the port on separate lines.
       twin          optional: a sender (VirtualArm) that runs the same steps beside the real arm; it is also where the arm's position comes from (start_pose)
-      magnet        Sam: the magnet is one more top-level field in the JSON, "Tool": 0 (off) or 1 (on). Each run carries the state it should be in AFTER that move
-                    (grab -> 1, release -> 0, starts at 0); a grab/release in place is still a run (start = end). His hardware is not built yet.
-      runner        runner(argv, timeout_s, stopped) -> (returncode, output); the default starts the process and kills it on stop() (tests pass a fake)
+      magnet        one more top-level field in the JSON, "Tool": 0 (off) or 1 (on). His V2 does NOT read it yet (it ignores unknown fields and always sends the
+                    end-effector bit as off); Sam said he will add it. Each run carries the state it should be in AFTER that move (grab -> 1, release -> 0, starts at 0).
+      limits        optional {"S1": {"Min","Max"}, ...}. Left out of the JSON when None: his code treats any AngleLimits it is given as hard limits (0/0 means "every
+                    joint must be exactly 0" and rejects the move), and the firmware's 0-180 check is always made anyway.
+      runner        runner(argv, timeout_s, stopped, stdin_text) -> (returncode, output); the default starts the process and kills it on stop() (tests pass a fake)
     The first StartPoint is where start_pose() says the arm is: the real arm must really be there (home) when the first job starts."""
-    LIMITS_UNSET = {k: {"Min": 0, "Max": 0} for k in ("S1", "S2", "S3", "S4")}      # exactly as in Sam's example: 0/0
 
-    def __init__(self, cmd, start_pose, twin=None, baud=115200, port="", samples_per_mm=1000, limits=None, step_timeout_s=180.0, runner=None):
+    def __init__(self, cmd, start_pose, twin=None, baud=115200, port="", samples_per_mm=1000, limits=None, step_timeout_s=180.0, runner=None, stdin="{json}\n{baud}\n{port}\n"):
         self.cmd, self.start_pose, self.twin, self.baud, self.port = list(cmd), start_pose, twin, baud, port
         self.samples_per_mm, self.step_timeout = samples_per_mm, step_timeout_s
         self.tool = 0                                  # the magnet state we last asked for (0 off, 1 on)
-        self.limits = limits or self.LIMITS_UNSET
+        self.limits, self.stdin = limits, stdin
         self.runner = runner or self._run_process
         self._stop, self._proc = False, None
         self._lock = threading.Lock()
@@ -175,9 +178,12 @@ class ExeSender:
     # ---- what we send ----
     def instruction(self, start, step, tool=0):
         """Sam's start/end-point JSON for one move. start: {"x","y","z","angle"}; step: a route step (x, y, z, angle, speed ...)."""
-        return {"StartPoint": {"x": start["x"], "y": start["y"], "z": start["z"], "toolDegrees": start["angle"]},
-                "EndPoint": {"x": step["x"], "y": step["y"], "z": step["z"], "toolDegrees": step["angle"]},
-                "speed": step.get("speed"), "SamplesPerMM": self.samples_per_mm, "AngleLimits": self.limits, "Tool": tool}
+        msg = {"StartPoint": {"x": start["x"], "y": start["y"], "z": start["z"], "toolDegrees": start["angle"]},
+               "EndPoint": {"x": step["x"], "y": step["y"], "z": step["z"], "toolDegrees": step["angle"]},
+               "speed": step.get("speed"), "SamplesPerMM": self.samples_per_mm, "Tool": tool}
+        if self.limits:
+            msg["AngleLimits"] = self.limits
+        return msg
 
     @staticmethod
     def _still(a, b):
@@ -236,8 +242,9 @@ class ExeSender:
             with os.fdopen(fd, "w") as f:
                 f.write(text)
             argv = [a.format(json_file=path, json=text, baud=self.baud, port=self.port) for a in self.cmd]
+            stdin_text = self.stdin.format(json=text, baud=self.baud, port=self.port) if self.stdin else None
             try:
-                code, out = self.runner(argv, self.step_timeout, lambda: self._stop)
+                code, out = self.runner(argv, self.step_timeout, lambda: self._stop, stdin_text)
             except FileNotFoundError:
                 raise BackendError("EXE_MISSING", "Sam's exe was not found", argv[0], "Check the path to the exe.")
         finally:
@@ -252,12 +259,12 @@ class ExeSender:
         if code != 0:
             raise BackendError("EXE_FAILED", "Sam's exe reported an error", ("exit code %s: %s" % (code, (out or "").strip()[-300:])), "Check the port, the baud rate and that nothing else is using the port.")
 
-    def _run_process(self, argv, timeout_s, stopped):
+    def _run_process(self, argv, timeout_s, stopped, stdin_text=None):
         with self._lock:
-            self._proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             proc = self._proc
         try:
-            out, _ = proc.communicate(timeout=timeout_s)
+            out, _ = proc.communicate(stdin_text, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()

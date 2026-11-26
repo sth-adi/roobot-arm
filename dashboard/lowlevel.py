@@ -161,10 +161,13 @@ class ExeSender:
                     (grab -> 1, release -> 0, starts at 0); a grab/release in place is still a run (start = end). His hardware is not built yet.
       runner        runner(argv, timeout_s, stopped) -> (returncode, output); the default starts the process and kills it on stop() (tests pass a fake)
     The first StartPoint is where start_pose() says the arm is: the real arm must really be there (home) when the first job starts."""
-    LIMITS_UNSET = {k: {"Min": 0, "Max": 0} for k in ("S1", "S2", "S3", "S4")}      # exactly as in Sam's example: 0/0
+    # The real exe ENFORCES AngleLimits on every sample of the path, so 0/0 would reject every move. 0..180 is what his working test.json sends
+    # (the firmware's own range); the exe then refuses a path that leaves it before anything is sent to the arm.
+    LIMITS_UNSET = {k: {"Min": 0, "Max": 180} for k in ("S1", "S2", "S3", "S4")}
 
-    def __init__(self, cmd, start_pose, twin=None, baud=115200, port="", samples_per_mm=1000, limits=None, step_timeout_s=180.0, runner=None):
+    def __init__(self, cmd, start_pose, twin=None, baud=115200, port="", samples_per_mm=1000, limits=None, step_timeout_s=180.0, runner=None, stdin=None):
         self.cmd, self.start_pose, self.twin, self.baud, self.port = list(cmd), start_pose, twin, baud, port
+        self.stdin = stdin                             # None: pass the inputs as arguments. A template like "{json}\n{baud}\n{port}\n" feeds them on stdin (Sam's real exe)
         self.samples_per_mm, self.step_timeout = samples_per_mm, step_timeout_s
         self.tool = 0                                  # the magnet state we last asked for (0 off, 1 on)
         self.limits = limits or self.LIMITS_UNSET
@@ -237,7 +240,10 @@ class ExeSender:
                 f.write(text)
             argv = [a.format(json_file=path, json=text, baud=self.baud, port=self.port) for a in self.cmd]
             try:
-                code, out = self.runner(argv, self.step_timeout, lambda: self._stop)
+                if self.stdin is None:
+                    code, out = self.runner(argv, self.step_timeout, lambda: self._stop)
+                else:
+                    code, out = self.runner(argv, self.step_timeout, lambda: self._stop, self.stdin.format(json=text, baud=self.baud, port=self.port))
             except FileNotFoundError:
                 raise BackendError("EXE_MISSING", "Sam's exe was not found", argv[0], "Check the path to the exe.")
         finally:
@@ -252,12 +258,12 @@ class ExeSender:
         if code != 0:
             raise BackendError("EXE_FAILED", "Sam's exe reported an error", ("exit code %s: %s" % (code, (out or "").strip()[-300:])), "Check the port, the baud rate and that nothing else is using the port.")
 
-    def _run_process(self, argv, timeout_s, stopped):
+    def _run_process(self, argv, timeout_s, stopped, stdin_text=None):
         with self._lock:
-            self._proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin_text is not None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             proc = self._proc
         try:
-            out, _ = proc.communicate(timeout=timeout_s)
+            out, _ = proc.communicate(input=stdin_text, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()

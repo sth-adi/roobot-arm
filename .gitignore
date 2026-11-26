@@ -26,3 +26,6 @@ tuning/
 
 # our build of Sam's backend, made by launch.py
 .backend/
+
+# Sam's exe built for this PC (a binary, not source)
+tools/arm_exe/

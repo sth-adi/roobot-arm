@@ -190,6 +190,14 @@
         </button>
     </section>
 
+    <section class="panel" id="HomePanel">
+        <h2>Home</h2>
+
+        <button class="home" id="homeButton" onclick="GoHome()">
+            Send arm to home
+        </button>
+    </section>
+
     <section class="panel" id="StopPanel">
         <h2>Emergency</h2>
 
@@ -272,6 +280,11 @@
         const select = document.getElementById("KeySelect");
         if (!select.value) { showReply({ kind: "error", message: "No key is currently available to fetch." }); return; }
         armSend({ action: "fetch", key: Number(select.value) });
+    }
+
+    // A button: no AI, no confirmation. The arm goes home by the safe route (up to travel height, across, down).
+    function GoHome() {
+        armSend({ action: "home" });
     }
 
     function ReturnKey() {

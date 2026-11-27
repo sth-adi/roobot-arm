@@ -68,6 +68,25 @@
         .stop { background: #dc2626; }
         .refresh { background:#1e293b; }
 
+
+        /* Normal use / Training switch. In Training the fetch and return panels are hidden so nothing is requested by accident. */
+        .mode-switch { display: flex; gap: 8px; margin: 12px 0 0; }
+        .mode-switch button { margin: 0; padding: 14px 8px; font-size: 16px; background: #cbd5e1; color: #1e293b; }
+        .mode-switch button.on { background: #1e293b; color: white; }
+        .training-only { display: none; }
+        body.training .training-only { display: block; }
+        body.training .normal-only { display: none; }
+        body.training h1::after { content: " - Training"; color: #b45309; }
+        .teach-btn { background: #b45309; padding: 14px 12px; font-size: 16px; }
+        .teach-btn.secondary { background: #64748b; }
+        .teach-row { display: flex; gap: 8px; align-items: center; }
+        .teach-row select { flex: 1; width: auto; }
+        .teach-row button { flex: 1; }
+        #savedTable { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 15px; }
+        #savedTable td { padding: 5px 4px; border-bottom: 1px solid #e2e8f0; }
+        #savedTable .ok { color: #15803d; font-weight: 600; }
+        #savedTable .no { color: #dc2626; font-weight: 600; }
+
         #message {
             overflow-wrap: anywhere;
             line-height: 1.5;
@@ -108,6 +127,11 @@
 <main>
     <h1>Robot Arm Control</h1>
 
+    <div class="mode-switch" role="group" aria-label="Mode">
+        <button id="modeNormal" class="on" onclick="setTrainingMode(false)">Normal use</button>
+        <button id="modeTraining" onclick="setTrainingMode(true)">Training</button>
+    </div>
+
     <section class="panel">
         <h2>Connection</h2>
 
@@ -136,7 +160,7 @@
         </button>
     </section>
 
-    <section class="panel" id="TypedCommandPanel">
+    <section class="panel normal-only" id="TypedCommandPanel">
         <h2>Typed Command</h2>
 
         <label for="commandInput">Enter your command for our ai assistant:</label>
@@ -158,7 +182,7 @@
         <p id="job" role="status" aria-live="polite">No job yet.</p>
     </section>
 
-    <section class="panel" id="KeyRequestPanel">
+    <section class="panel normal-only" id="KeyRequestPanel">
         <h2>Request Key</h2>
 
         <label for="KeySelect">Choose a key:</label>
@@ -174,7 +198,7 @@
         </button>
     </section>
 
-    <section class="panel" id="KeyReturnPanel">
+    <section class="panel normal-only" id="KeyReturnPanel">
         <h2>Return Key</h2>
 
         <label for="KeyReturn">Choose a key:</label>
@@ -196,6 +220,62 @@
         <button class="home" id="homeButton" onclick="GoHome()">
             Send arm to home
         </button>
+    </section>
+
+    <section class="panel training-only" id="TrainingPanel">
+        <h2>Training: teach where things are</h2>
+        <p class="muted">Nothing here moves the arm. Move the arm to a spot yourself (controller or dashboard), then save it. The arm uses these saved spots for every Request and Return.</p>
+
+        <div class="status-row">
+            <span>Arm is at</span>
+            <strong id="teachPose">Unknown</strong>
+        </div>
+        <p id="teachMissing" class="muted">Checking what is saved...</p>
+        <table id="savedTable"></table>
+
+        <label for="teachWhich">Save the arm's current position as:</label>
+        <div class="teach-row">
+            <select id="teachWhich" class="KeyDropdown">
+                <option value="1">Box 1</option>
+                <option value="2">Box 2</option>
+                <option value="3">Box 3</option>
+                <option value="tray">Tray</option>
+            </select>
+            <button class="teach-btn" onclick="teachSave()">Save here</button>
+        </div>
+        <button class="teach-btn secondary" onclick="teachHome()">Save here as Home</button>
+
+        <h3>Fix where a key is</h3>
+        <p class="muted">If a key was moved by hand, tell the arm where it really is.</p>
+        <div class="teach-row">
+            <select id="fixKey" class="KeyDropdown">
+                <option value="1">Key 1</option>
+                <option value="2">Key 2</option>
+                <option value="3">Key 3</option>
+            </select>
+            <select id="fixWhere" class="KeyDropdown">
+                <option value="box">in its box</option>
+                <option value="tray">on the tray</option>
+                <option value="unknown">not sure</option>
+            </select>
+        </div>
+        <button class="teach-btn secondary" onclick="teachKey()">Update key</button>
+
+        <h3>Preview a move (nothing moves)</h3>
+        <div class="teach-row">
+            <select id="prevKind" class="KeyDropdown">
+                <option value="fetch">Request</option>
+                <option value="return">Return</option>
+            </select>
+            <select id="prevKey" class="KeyDropdown">
+                <option value="1">Key 1</option>
+                <option value="2">Key 2</option>
+                <option value="3">Key 3</option>
+            </select>
+        </div>
+        <button class="teach-btn secondary" onclick="teachPreview()">Show route and time</button>
+
+        <p class="muted"><a id="dashLink" href="#" target="_blank" rel="noopener">Open the dashboard</a> to move the arm to a spot.</p>
     </section>
 
     <section class="panel" id="StopPanel">
@@ -382,6 +462,94 @@
     setInterval(pollJob, 1000);
     refreshKeyDropdowns();
     setInterval(refreshKeyDropdowns, 2000);
+
+    // ===== Training mode: teach where things are (POST /arm/teach, GET /arm/boxes; none of it moves the arm) ======
+    let trainingMode = false;
+    let teachTimer = null;
+
+    function setTrainingMode(on) {
+        trainingMode = !!on;
+        document.body.classList.toggle("training", trainingMode);
+        document.getElementById("modeNormal").classList.toggle("on", !trainingMode);
+        document.getElementById("modeTraining").classList.toggle("on", trainingMode);
+        if (history.replaceState) { history.replaceState(null, "", trainingMode ? "#training" : location.pathname + location.search); }
+        clearInterval(teachTimer);
+        if (trainingMode) {
+            document.getElementById("dashLink").href = location.protocol + "//" + location.hostname + ":8765/#/control";
+            refreshTeach();
+            teachTimer = setInterval(refreshTeach, 1000);
+        }
+        showReply({ kind: "answer", message: trainingMode ? "Training mode: requests are paused. Nothing here moves the arm." : "Normal use." });
+    }
+
+    async function teachPost(body) {
+        try {
+            const response = await fetch("/arm/teach", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+            if (response.status === 503) { return { ok: false, message: "The arm's front door is not running on the server." }; }
+            return (await response.json()) || { ok: false, message: "No answer." };
+        } catch (error) {
+            return { ok: false, message: "Could not reach the server: " + error.message };
+        }
+    }
+
+    function teachShow(r, okText) {
+        showReply({ kind: r.ok ? "answer" : "error", message: r.ok ? (r.message || okText || "Done.") : (r.message || "That did not work.") });
+        refreshTeach();
+    }
+
+    function fmtPlace(p) {
+        return p && typeof p.x === "number" ? "(" + Math.round(p.x) + ", " + Math.round(p.y) + ", " + Math.round(p.z) + ")" : "";
+    }
+
+    async function refreshTeach() {
+        let r;
+        try {
+            const response = await fetch("/arm/boxes");
+            if (!response.ok) { throw new Error("HTTP " + response.status); }
+            r = await response.json();
+        } catch (error) {
+            document.getElementById("teachMissing").textContent = "Could not read what is saved.";
+            return;
+        }
+        document.getElementById("teachPose").textContent = r.pose ? fmtPlace(r.pose) + " mm" : "Unknown";
+        const rows = [];
+        for (const k of ["1", "2", "3"]) {
+            const b = (r.boxes || {})[k];
+            const saved = b && b.taught !== false ? b : null;
+            rows.push(["Box " + k, saved, "Key " + k + " is " + (((r.keys || {})[k]) || "unknown")]);
+        }
+        rows.push(["Tray", r.tray && r.tray.taught !== false ? r.tray : null, ""]);
+        rows.push(["Home", r.home && typeof r.home.x === "number" ? r.home : null, ""]);
+        document.getElementById("savedTable").innerHTML = rows.map(function (row) {
+            return "<tr><td>" + row[0] + "</td><td class='" + (row[1] ? "ok" : "no") + "'>" + (row[1] ? "Saved " + fmtPlace(row[1]) : "Not saved") + "</td><td class='muted'>" + row[2] + "</td></tr>";
+        }).join("");
+        const missing = r.missing || [];
+        document.getElementById("teachMissing").textContent = missing.length ? "Still to teach: " + missing.join(", ") + "." : "Everything is saved. The arm is ready.";
+    }
+
+    async function teachSave() {
+        const which = document.getElementById("teachWhich").value;
+        const name = which === "tray" ? "the tray" : "box " + which;
+        if (!confirm("Save the arm's current position as " + name + "? This replaces what was saved.")) { return; }
+        teachShow(await teachPost({ action: "save", which: which === "tray" ? "tray" : Number(which) }));
+    }
+
+    async function teachHome() {
+        if (!confirm("Save the arm's current position as Home? Make sure the arm really is at home.")) { return; }
+        teachShow(await teachPost({ action: "home" }));
+    }
+
+    async function teachKey() {
+        teachShow(await teachPost({ action: "key", which: Number(document.getElementById("fixKey").value), where: document.getElementById("fixWhere").value }));
+    }
+
+    async function teachPreview() {
+        const r = await teachPost({ action: "preview", kind: document.getElementById("prevKind").value, key: Number(document.getElementById("prevKey").value) });
+        if (r.ok) { r.message = "That move would take about " + r.seconds + " seconds in " + (r.steps || []).length + " steps. Nothing moved."; }
+        teachShow(r);
+    }
+
+    if (location.hash === "#training") { setTrainingMode(true); }
     // ===== end of the arm's front door ================================================================
 
     // Send a JSON command to the Python server.

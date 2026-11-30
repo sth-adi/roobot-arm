@@ -7,11 +7,10 @@ The brief (section 4) asks for an AI assistant that is part of the solution and 
 2. How carefully to handle each key: `care` = `normal` or `gentle`, and which rule (R1-R5) decided it. Gentle slows the whole route to 60%.
 3. What to do after a minor fault, from a short menu (retry, lift, go home, release, ask a person, stop) - only for faults where the arm's position is still known.
 
-**Code decides** (the AI never writes a coordinate, angle or path, and never sees a customer name or registration):
+**Code decides** (the AI never writes a coordinate, angle or path):
 - All motion maths, reach, no-go checks and limits.
 - A fragile key is always gentle (rule R2), whatever the AI says. An unknown rule is dropped. Careful/slow words from the person are honoured (R4).
 - Stop, and every fault where the real position is unknown: no AI, nothing moves until a person checks (Recover / It's at home).
-- Customer names and registrations are matched on the laptop and replaced by "(key N)" before the AI service is called.
 
 **Evidence:** `GET /arm/ailog` lists every AI decision: the request as the AI saw it, model, latency, the choice (key, care, rule, plan), and anything code changed. Use it for the design and V&V sections.
 

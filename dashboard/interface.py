@@ -78,9 +78,9 @@ class Frontdoor:
 
     def _log_decision(self, text, d, by):
         """Every AI decision, with what the AI was shown and what code changed: the evidence that the AI decides things and that code checks it.
-        The request is stored as the AI service saw it (no customer name or registration)."""
+        The request is stored as the AI service saw it."""
         try:
-            sent = d.get("sent") or AS.scrub_request(text, self.store.get_directory())[0]
+            sent = d.get("sent") or text
         except Exception:
             sent = ""
         entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "request": sent, "by": by, "model": d.get("model"), "ms": d.get("ms"),

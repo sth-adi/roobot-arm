@@ -58,44 +58,6 @@ def find_key(request, directory):
     return int(winners[0]) if top > 0 and len(winners) == 1 else None
 
 
-def _personal_words(directory):
-    """{key: words} that identify a person (customer name, registration) and must never reach the AI service."""
-    out = {}
-    for k, e in (directory or {}).items():
-        ws = {w for w in re.findall(r"[a-z0-9]+", str(e.get("customer", "")).lower()) if w not in FILLER and len(w) > 1}
-        reg = str(e.get("reg", "")).lower()
-        ws |= {w for w in re.findall(r"[a-z0-9]+", reg) if len(w) > 1}
-        if reg:
-            ws.add(re.sub(r"[^a-z0-9]", "", reg))
-        out[k] = ws
-    return out
-
-
-def scrub_request(request, directory):
-    """(text safe to send to the AI, key). A customer name or registration in the request is matched HERE, on the laptop: the words are removed
-    and, when they identify one key, "(key N)" is added so the AI still knows which key is meant."""
-    pw = _personal_words(directory)
-    allwords = set().union(*pw.values()) if pw else set()
-    hit_keys = set()
-    def drop(m):
-        w = m.group(0).lower()
-        for k, ws in pw.items():
-            if w in ws:
-                hit_keys.add(k)
-        return "the customer" if w in allwords else m.group(0)
-    text = re.sub(r"[A-Za-z0-9]+", drop, request)
-    joined = re.sub(r"[^a-z0-9]", "", request.lower())
-    for k, ws in pw.items():                                           # a registration typed with other spacing, e.g. "ab12cde"
-        if any(len(w) >= 6 and w in joined for w in ws):
-            hit_keys.add(k)
-            text = re.sub(r"(?i)\b" + r"\W*".join(re.escape(ch) for ch in next(w for w in ws if len(w) >= 6)) + r"\b", "the customer", text)
-    text = re.sub(r"(the customer\W*)+", "the customer ", text).strip()
-    key = int(next(iter(hit_keys))) if len(hit_keys) == 1 else None
-    if key:
-        text += " (key %d)" % key
-    return text, key
-
-
 def _care_words(request):
     return bool(set(re.findall(r"[a-z]+", request.lower())) & {"careful", "carefully", "gentle", "gently", "slow", "slowly", "fragile", "delicate"})
 
@@ -271,8 +233,8 @@ def _groq(request, state, key, model, timeout=15):
               "fetch_key moves a key from its box to the tray; return_key moves it from the tray back to its box. If the person did not say which key, or the request is unclear, "
               "use ask with one short question. move_by is a small nudge (at most 100 mm total) and is NEVER used to fetch or return a key. status is a question, no motion. "
               "Briefing: " + BR.text() + " For fetch_key and return_key always choose care and name the rule that decided it. "
-              "Key directory (which car and colour each key number belongs to; use it to turn a description into the key number. A customer is written as (key N) in the request): "
-              + json.dumps({k: {f: e.get(f, "") for f in ("car", "colour")} for k, e in (state.get("directory") or {}).items()}) + ". "
+              "Key directory (which car, colour, registration and customer each key number belongs to; use it to turn a description such as a name or a car into the key number): "
+              + json.dumps(state.get("directory") or {}) + ". "
               "Arm state: " + json.dumps({k: state.get(k) for k in ("busy", "at_home", "holding", "keys")}))
     return _call(system, request, key, model, timeout)
 
@@ -284,7 +246,7 @@ def decide(request, state=None):
         return {"action": "stop", "reason": "stop word", "by": "keywords"}
     key = AG.api_key()
     err = ""
-    sent, _ = scrub_request(request, state.get("directory"))             # what the AI service is allowed to see
+    sent = request
     if key:
         try:
             import urllib.error

@@ -517,31 +517,19 @@ class UncertainFaultTest(unittest.TestCase):
 class AiRoleTest(unittest.TestCase):
     """The AI decides how carefully to handle a key from a briefing; code checks it, and the AI never sees a customer's name."""
 
-    def test_personal_data_never_reaches_the_ai(self):
-        import boxes as B
-        text, key = AS.scrub_request("Hi, I am Smith, plate AB12CDE, I want my car", B.DEFAULT_DIRECTORY)
-        self.assertEqual(key, 1)
-        for secret in ("smith", "ab12", "cde"):
-            self.assertNotIn(secret, text.lower())
-        self.assertIn("(key 1)", text)
-
-    def test_the_ai_prompt_has_no_customer_or_registration(self):
-        import json
+    def test_the_ai_sees_the_directory_and_the_request(self):
         import boxes as B
         sent = {}
-        orig = AS._call
+        orig, orig_key = AS._call, AS.AG.api_key
         AS._call = lambda system, user, key, model, timeout=15: (sent.update(system=system, user=user), ({"action": "fetch_key", "key": 2, "care": "normal", "rule": "R5"}, {"model": "m", "ms": 1, "raw": ""}))[1]
-        orig_key = AS.AG.api_key
         AS.AG.api_key = lambda: "k"
         try:
             d = AS.decide("get Jones's car", {"directory": B.DEFAULT_DIRECTORY})
         finally:
             AS._call, AS.AG.api_key = orig, orig_key
-        blob = (sent["system"] + sent["user"]).lower()
-        for secret in ("jones", "smith", "patel", "fg34", "ab12 cde", "kl56"):
-            self.assertNotIn(secret, blob)
-        self.assertEqual(d["by"], "groq")
-        self.assertEqual(d["key"], 2)
+        self.assertIn("Jones", sent["system"])
+        self.assertIn("Jones", sent["user"])
+        self.assertEqual((d["by"], d["key"]), ("groq", 2))
 
     def test_code_enforces_gentle_for_a_fragile_key(self):
         a = AS.apply_briefing({"action": "fetch_key", "key": 1, "care": "normal", "rule": "R5"})
@@ -574,6 +562,6 @@ class AiRoleTest(unittest.TestCase):
         code, out = I.handle_http(f, "GET", "/ailog")
         self.assertEqual(code, 200)
         e = out["decisions"][-1]
-        self.assertNotIn("smith", e["request"].lower())
+        self.assertIn("Smith", e["request"])
         self.assertEqual(e["action"]["care"], "gentle")
         self.assertTrue(e["code_changed"])

@@ -3,7 +3,7 @@
 The AI reads this on every request (assistant.py) and may use it for two real decisions: which key a request means, and how carefully to handle it
 (care: "normal" or "gentle"; gentle slows the whole route, see routes.CARE_FACTOR). Every choice must name the rule that drove it. Code then checks the
 choice: an unknown rule is dropped, and a rule that CODE enforces (a fragile key is always gentle) overrides the AI. The AI never sees a coordinate,
-and never sees a customer's name or registration (assistant.scrub_request): those are matched here, on the laptop.
+the directory it reads (car, colour, registration, customer) may include names: the team has decided that is acceptable.
 
 PLACEHOLDER content: the key types are demo values and the standards are a reference list for the team to confirm (see the AI Subsystem Guide, R-0.1)."""
 VERSION = "0.1"

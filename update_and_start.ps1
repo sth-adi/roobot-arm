@@ -1,8 +1,8 @@
 # Stops any running copy of this app, pulls the latest code from GitHub (branch rarm-core) and starts it again.
-# Only Python processes running this app's scripts are stopped (launcher, hub, server, controller client, emulator, proxy), not every python.exe.
+# Only Python processes running this app's scripts are stopped (launcher, hub, server, controller client), not every python.exe.
 Set-Location -Path $PSScriptRoot
 Write-Host "Stopping old copies of the arm hub..." -ForegroundColor Cyan
-$pattern = 'launch\.py|dashboard[\\/]hub\.py|[\\/ ]server\.py|controller_client|controller_gui|emu[\\/]netproxy|emu[\\/]emulator'
+$pattern = 'launch\.py|dashboard[\\/]hub\.py|[\\/ ]server\.py|controller_client|controller_gui'
 Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and $_.Name -match '^(python|pythonw|py)(\d|\.exe)*' -and $_.CommandLine -match $pattern
 } | ForEach-Object {

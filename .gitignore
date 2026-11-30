@@ -7,13 +7,8 @@ __pycache__/
 .env.*
 !.env.example
 
-# Arduino secrets
-secrets.h
-
-# hub key for the phone link, and the self-made HTTPS certificate with its private key
+# hub key for the phone link
 .hub_token
-.hub_cert/
-.hub_boardkey
 .hub_calibration.json
 phone_link.txt
 sequences/

@@ -5,9 +5,8 @@
 
 Serves the dashboard at http://127.0.0.1:8765 and gives it one place to
   - watch live controller packets (from the local server's /stream),
-  - start/stop the local server (Docker or Python), the pygame GUI and Docker Desktop,
+  - start/stop the local server and the pygame controller GUI,
   - own the ESP32's USB serial link: read the board's log, change its speed settings,
-  - compile and upload the ESP32 firmware with arduino-cli,
   - show git status, and
   - switch the whole output between SAFE (nothing reaches the arm) and ARMED.
 
@@ -25,7 +24,6 @@ import os
 import queue
 import re
 import secrets
-import shutil
 import socket
 import subprocess
 import sys
@@ -45,7 +43,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 from serial_link import SerialLink, BUTTON_ORDER  # noqa: E402
 from sim.armsim import ArmSim, STALE_S, internal_from_wire, wire_from_internal, inverse_kin, forward_kin  # noqa: E402
-from emu_runner import EmuRunner  # noqa: E402
 from stamp import code_stamp  # noqa: E402
 from sim.workcell import Workcell  # noqa: E402
 import sim.sequences as SEQ  # noqa: E402
@@ -53,20 +50,11 @@ import sim.tuner as TUNER  # noqa: E402
 import sim.servo_map as SERVOMAP  # noqa: E402
 import agent as AGENT  # noqa: E402
 import preflight as PRE  # noqa: E402
-import voice as VOICE  # noqa: E402
-import tls as TLS  # noqa: E402
-import endcal as ENDCAL  # noqa: E402
-import netlink as NETLINK  # noqa: E402
 LIBRARY = SEQ.Library(ROOT / "sequences")
 CALIB = TUNER.Calibration(str(ROOT / "tuning"))        # limits learned from real-arm trials, per sequence (local to this PC)
 
 IS_WIN = sys.platform == "win32"
 NOWIN = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
-DOCKER = shutil.which("docker") or r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
-DOCKER_DESKTOP = r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
-ARDUINO = shutil.which("arduino-cli") or r"C:\Program Files\Arduino CLI\arduino-cli.exe"
-FQBN = "esp32:esp32:esp32"
-SKETCH = ROOT / "arduino" / "arm_receiver"
 CTYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
           ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json"}
 AXES = ("lx", "ly", "rx", "ry")
@@ -130,7 +118,6 @@ class Hub:
         self.sim_lock = threading.Lock()
         self._sim_status_sent = None
         self._cal_synced = False
-        self.emu = EmuRunner(self.server, self.log)   # emulated ESP32 + network (Control page)
         self._prev_y = False
         self.front_busy = False                 # the AI front door has a job running: the controller is ignored until it ends (see _front_loop)
         self._front_seen, self._front_note = None, 0.0
@@ -139,10 +126,7 @@ class Hub:
         self._esp = None                        # (state dict, time) last report of our firmware via the server's /armstate
         self._esp_run = None                    # id of the sequence the ESP is running for us
         self.phone_url = None                   # set by main() with --lan
-        self.phone_url_https = None             # the same over HTTPS (port + 1), which the phone's microphone needs
-        self.board_listener = None              # the board's WiFi link (port + 2): the board connects out to this PC, see netlink.py
         self.cell = Workcell()                  # boxes, keys, tray and the electromagnet (sim/workcell.py)
-        self.emu_view = ArmSim()                # the emulated servos drawn as an arm
         self.packets = collections.deque(maxlen=500)
         self.packet_times = collections.deque(maxlen=400)
         self.stream_ok = False
@@ -155,8 +139,7 @@ class Hub:
         # services / logs
         self.logs = collections.defaultdict(lambda: collections.deque(maxlen=200))
         self.busy = {}                          # service name -> short action text while running
-        self.cache = {"server": {}, "docker_engine": "unknown", "docker_container": "", "procs": {}, "git": {}}
-        self.fw = {"state": "idle", "action": None, "flash_pct": None, "ram_pct": None, "finished_t": None, "detail": ""}
+        self.cache = {"server": {}, "procs": {}, "git": {}}
         self.procs = {}                         # hub-launched Popen handles
 
     # ---- pub/sub -----------------------------------------------------------------
@@ -302,22 +285,8 @@ class Hub:
                 self.log("hub", f"simulation error: {e}")
 
     def _pose_snapshot(self):
-        """What the Control page draws: the virtual arm, or the emulated ESP32's servos while that is running.
-        Call with sim_lock held."""
-        got = self.emu.servo_angles_deg(self.sim.limits) if self.emu.running else None
-        if got is None:
-            snap = self.sim.snapshot()
-            snap["world"] = self.cell.snapshot()
-            return snap
-        deg, attached = got
-        v = self.emu_view
-        v.limits, v.homes, v.tool = self.sim.limits, self.sim.homes, self.sim.tool
-        v.angles = [math.radians(a) for a in deg]
-        v.attached, v.mode, v.model, v.patch = attached, "emulated", "improved", False
-        v.status, v.rate = "emulated ESP32", self.sim.rate
-        v.saved, v.replay_idx = [], 0
-        snap = v.snapshot()
-        snap["emulated"] = True
+        """What the Control page draws: the virtual arm and the key world. Call with sim_lock held."""
+        snap = self.sim.snapshot()
         snap["world"] = self.cell.snapshot()
         return snap
 
@@ -344,43 +313,6 @@ class Hub:
         with self.sim_lock:
             limits, homes = [list(p) for p in self.sim.limits], list(self.sim.homes)
         self.link.set_calibration(limits, homes)
-
-    def load_end_calibration(self):
-        """Read the real arm's calibration from the end server (read-only), and use it in the virtual arm, the local server and the board; the tool
-        length becomes the 53 mm the board's inverse kinematics has. Not while the real arm is following the virtual one: it would jump.
-        Returns (ok, message)."""
-        if self.armed and self.mirror["on"]:
-            return False, "switch the output to SAFE first: a new calibration would move the real arm"
-        src = "end server"
-        try:
-            limits, homes = ENDCAL.fetch(self.env_forward())
-            ENDCAL.save_cache(limits, homes)
-        except Exception as e:
-            try:
-                limits, homes = ENDCAL.load_cache()
-                src = "cache"
-                self.log("hub", "could not read the calibration from the end server (%s: %s): using the last one saved" % (type(e).__name__, str(e)[:80]))
-            except Exception:
-                return False, "could not read the calibration from the end server (%s: %s) and none is saved" % (type(e).__name__, str(e)[:80])
-        with self.sim_lock:
-            self.sim.set_calibration(limits, homes)
-            self.sim.set_tool(self.BOARD_TOOL_MM)
-        self.cal_source = src
-        self.push_calibration()
-        self._link_cal()
-        self.log("hub", "calibration from the %s: limits %s homes %s, tool %.0f mm (reversed limits mark an inverted joint)" % (src, limits, homes, self.BOARD_TOOL_MM))
-        return True, "calibration loaded from the %s" % src
-
-    def _boot_calibration(self):
-        """At start: wait for the local server's calibration sync (so it cannot overwrite this), then load the real one if FORWARD_URL is set."""
-        if not self.env_forward():
-            return
-        end = time.time() + 20
-        while time.time() < end and not self._cal_synced and not self.stop.is_set():
-            time.sleep(0.3)
-        ok, msg = self.load_end_calibration()
-        if not ok:
-            self.log("hub", "calibration: " + msg)
 
     def push_speed(self):
         """Send the damper to the server as "maxSpeed", which it adds to every packet for the real arm. The firmware
@@ -424,8 +356,6 @@ class Hub:
             self._speed_synced = self.push_speed()
         with self.sim_lock:
             status = self.sim.status
-        if self.emu.state in ("building", "running"):
-            return                                  # the emulated firmware reports its own status
         if status != self._sim_status_sent:
             try:
                 self._post_text("/status", status)
@@ -719,7 +649,6 @@ class Hub:
         """Run a command, streaming its output into the log. Returns (returncode, output text)."""
         self.log(src, "$ " + " ".join(str(c) for c in cmd))
         env = dict(os.environ, **(env or {}))
-        env["PATH"] = str(Path(DOCKER).parent) + os.pathsep + env.get("PATH", "")
         out = []
         try:
             p = subprocess.Popen([str(c) for c in cmd], cwd=cwd or ROOT, env=env, stdout=subprocess.PIPE,
@@ -746,8 +675,7 @@ class Hub:
     def _quick(self, cmd, timeout=6):
         try:
             r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, errors="replace",
-                               timeout=timeout, creationflags=NOWIN, cwd=ROOT,
-                               env=dict(os.environ, PATH=str(Path(DOCKER).parent) + os.pathsep + os.environ.get("PATH", "")))
+                               timeout=timeout, creationflags=NOWIN, cwd=ROOT)
             return r.returncode, (r.stdout or "").strip()
         except Exception:
             return 1, ""
@@ -788,7 +716,7 @@ class Hub:
     # ---- service actions --------------------------------------------------------------------------
     def service_action(self, name, action):
         """Start a service action in a thread. Returns (ok, message)."""
-        if name not in ("docker_engine", "server_docker", "server_python", "gui"):
+        if name not in ("server_python", "gui"):
             return False, "unknown service"
         if action not in ("start", "stop", "restart"):
             return False, "unknown action"
@@ -797,31 +725,14 @@ class Hub:
                 return False, f"{name} is busy ({self.busy[name]})"
             if name == "server_python" and action != "stop" and self.cache["server"].get("health") \
                     and "server_python" not in self.cache["procs"]:
-                return False, "a local server is already running (Docker or external). Stop it first."
-            if name == "server_docker" and action != "stop" and "server_python" in self.cache["procs"]:
-                return False, "the Python server is using port 8000. Stop it first."
+                return False, "a local server is already running (started elsewhere). Stop it first."
             self.busy[name] = f"{action}ing"
         threading.Thread(target=self._do_service, args=(name, action), daemon=True).start()
         return True, f"{name}: {action} started"
 
     def _do_service(self, name, action):
         try:
-            if name == "docker_engine":
-                if action == "stop":
-                    self.log(name, "stopping Docker Desktop from here is not supported; quit it from the tray icon")
-                elif os.path.exists(DOCKER_DESKTOP):
-                    subprocess.Popen([DOCKER_DESKTOP], creationflags=NOWIN)
-                    self.log(name, "Docker Desktop is starting (the engine takes about 10 s)")
-                else:
-                    self.log(name, "Docker Desktop not found")
-            elif name == "server_docker":
-                if action == "stop":
-                    self.run(name, [DOCKER, "compose", "down"])
-                elif action == "restart":
-                    self.run(name, [DOCKER, "compose", "up", "-d", "--build", "--force-recreate"])
-                else:
-                    self.run(name, [DOCKER, "compose", "up", "-d", "--build"])
-            elif name == "server_python":
+            if name == "server_python":
                 if action in ("stop", "restart"):
                     pid = self.cache["procs"].get("server_python")
                     if pid:
@@ -854,143 +765,6 @@ class Hub:
             time.sleep(0.5)
             with self.lock:
                 self.busy.pop(name, None)
-
-    # ---- firmware ----------------------------------------------------------------------------------
-    # firmware profiles: what can be flashed onto the board from the dashboard
-    # (there used to be a second "local" profile here - his firmware patched to poll our backend for each move - removed with backend mode;
-    # the board now does its own IK in mirror mode, which this USB sketch is for)
-    FW_PROFILES = {
-        "usb": {"label": "USB jog sketch", "kind": None, "fqbn": FQBN, "libs": ["ArduinoJson"],
-                "desc": "Our older sketch (arduino/arm_receiver): jog control over USB or WiFi."},
-    }
-    FWB = ROOT / ".fwbuild"
-
-    def _fw_state(self):
-        try:
-            return json.loads((self.FWB / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {"flashed": None, "profiles": {}}
-
-    def _fw_save(self, st):
-        self.FWB.mkdir(exist_ok=True)
-        (self.FWB / "state.json").write_text(json.dumps(st), encoding="utf-8")
-
-    def _fw_hash(self, pid):
-        import hashlib
-        h = hashlib.sha1()
-        prof = self.FW_PROFILES[pid]
-        roots = [SKETCH] if prof["kind"] is None else []    # every current profile is kind None (the USB jog sketch); kept generic in case another is added
-        for r in roots:
-            for f in sorted(r.rglob("*")):
-                if f.is_file():
-                    h.update(f.relative_to(r).as_posix().encode() + f.read_bytes())
-        return h.hexdigest()[:12]
-
-    _fw_stale_cache, _fw_stale_t = {}, 0.0         # "changed since the last build" needs every firmware file hashed: do it every 5 s, not every status update
-
-    def _fw_is_stale(self, pid, rec):
-        if time.time() - self._fw_stale_t > 5.0:
-            self._fw_stale_cache, self._fw_stale_t = {}, time.time()
-        if (pid, rec.get("hash")) not in self._fw_stale_cache:
-            try:
-                self._fw_stale_cache[(pid, rec.get("hash"))] = bool(rec) and rec.get("hash") != self._fw_hash(pid)
-            except (ValueError, OSError):
-                self._fw_stale_cache[(pid, rec.get("hash"))] = False
-        return self._fw_stale_cache[(pid, rec.get("hash"))]
-
-    def fw_profiles(self):
-        st = self._fw_state()
-        out = []
-        for pid, pr in self.FW_PROFILES.items():
-            rec = st["profiles"].get(pid) or {}
-            stale = self._fw_is_stale(pid, rec)
-            out.append({"id": pid, "label": pr["label"], "desc": pr["desc"], "built": bool(rec), "stale": stale,
-                        "built_t": rec.get("built_t"), "flash_pct": rec.get("flash_pct"), "ram_pct": rec.get("ram_pct"),
-                        "on_board": (st.get("flashed") or {}).get("id") == pid})
-        return out
-
-    def _fw_prepare(self, pid):
-        """Write the sketch folder for a profile. Returns (sketch_dir, out_dir). Every current profile is kind None (the USB jog sketch, used
-        unmodified); kept as a function in case another profile with its own build step is added later."""
-        prof = self.FW_PROFILES[pid]
-        out_dir = self.FWB / pid / "out"
-        if prof["kind"] is None:
-            return SKETCH, out_dir
-
-    def firmware_job(self, action, profile="usb"):
-        if action not in ("compile", "upload", "swap") or profile not in self.FW_PROFILES:
-            return False, "unknown action or firmware"
-        with self.lock:
-            if self.fw["state"] == "running":
-                return False, "a firmware job is already running"
-            if not os.path.exists(ARDUINO) and not shutil.which("arduino-cli"):
-                return False, "arduino-cli not found"
-            if self.FW_PROFILES[profile]["kind"] is None and not (SKETCH / "secrets.h").exists():
-                return False, "arduino/arm_receiver/secrets.h is missing: copy secrets.example.h and fill it in"
-            if action in ("upload", "swap"):
-                if self.armed:
-                    return False, "switch the output to SAFE before flashing (the board resets)"
-                if not self.link.find_port():
-                    return False, "no ESP32 found on USB (flashing needs the cable: the WiFi link cannot flash)"
-            self.fw.update(state="running", action=action, profile=profile, detail="", finished_t=None)
-        self.publish("status", self.snapshot())
-        threading.Thread(target=self._fw_run, args=(action, profile), daemon=True).start()
-        return True, f"{action} {self.FW_PROFILES[profile]['label']} started"
-
-    def _fw_run(self, action, pid):
-        ok, detail = False, ""
-        prof = self.FW_PROFILES[pid]
-        try:
-            st = self._fw_state()
-            rec = st["profiles"].get(pid) or {}
-            need_build = action == "compile" or not rec or rec.get("hash") != self._fw_hash(pid)
-            rc = 0
-            if need_build:
-                sketch, out_dir = self._fw_prepare(pid)
-                if prof["libs"]:
-                    self.run("firmware", [ARDUINO, "lib", "install", *prof["libs"]])
-                for lib, url in prof.get("git_libs", {}).items():     # not in the Arduino index: the URL platformio.ini names
-                    _, have = self.run("firmware", [ARDUINO, "lib", "list"])
-                    if lib not in (have or ""):
-                        self.run("firmware", [ARDUINO, "config", "set", "library.enable_unsafe_install", "true"])
-                        self.run("firmware", [ARDUINO, "lib", "install", "--git-url", url])
-                rc, out = self.run("firmware", [ARDUINO, "compile", "--fqbn", prof["fqbn"], "--output-dir", str(out_dir), str(sketch)])
-                if rc == 0:
-                    rec = {"hash": self._fw_hash(pid), "built_t": time.time()}
-                    m = re.search(r"Sketch uses (\d+) bytes \((\d+)%\)", out or "")
-                    rec["flash_pct"] = int(m.group(2)) if m else None
-                    m = re.search(r"Global variables use (\d+) bytes \((\d+)%\)", out or "")
-                    rec["ram_pct"] = int(m.group(2)) if m else None
-                    st["profiles"][pid] = rec
-                    self._fw_save(st)
-                    self.fw.update(flash_pct=rec["flash_pct"], ram_pct=rec["ram_pct"])
-            else:
-                self.log("firmware", f"{prof['label']}: nothing changed since the last build, flashing the saved binary (no recompile)")
-                sketch, out_dir = (SKETCH if prof["kind"] is None else self.FWB / pid / pid), self.FWB / pid / "out"
-            if rc == 0 and action in ("upload", "swap"):
-                port = self.link.find_port()
-                if not port:
-                    raise RuntimeError("the USB cable was unplugged: flashing needs it")
-                self.link.suspend()                       # release the COM port for esptool
-                time.sleep(0.6)
-                cmd = [ARDUINO, "upload", "-p", port, "--fqbn", prof["fqbn"], "--input-dir", str(out_dir), str(sketch)]
-                rc, out = self.run("firmware", cmd)
-                if rc != 0 and ("No more data to read" in out or "Hash of data verified" in out):
-                    self.log("firmware", "retrying once (intermittent final-step serial error)")
-                    rc, out = self.run("firmware", cmd)
-                self.link.resume()
-                if rc == 0:
-                    st = self._fw_state()
-                    st["flashed"] = {"id": pid, "t": time.time()}
-                    self._fw_save(st)
-            ok = rc == 0
-            detail = "ok" if ok else f"failed (exit {rc}); see the log"
-        except Exception as e:
-            detail = f"error: {e}"
-            self.link.resume()
-        self.fw.update(state="ok" if ok else "fail", detail=detail, finished_t=time.time())
-        self.log("firmware", f"{action} {prof['label']}: {detail}")
-        self.publish("status", self.snapshot())
 
     # ---- info ---------------------------------------------------------------------------------------
     def git_info(self):
@@ -1032,13 +806,6 @@ class Hub:
                 c["server"] = srv
                 self._sync_arm_channel(health)
                 if n % 5 == 0:
-                    rc, _ = self._quick([DOCKER, "info"], timeout=8)
-                    c["docker_engine"] = "running" if rc == 0 else "stopped"
-                    if rc == 0:
-                        _, ps = self._quick([DOCKER, "ps", "--filter", "name=arm-server", "--format", "{{.Status}}"])
-                        c["docker_container"] = ps
-                    else:
-                        c["docker_container"] = ""
                     procs = self.scan_processes()
                     for k, p in list(self.procs.items()):          # hub-launched server counts even if scan fails
                         if p.poll() is None:
@@ -1055,14 +822,8 @@ class Hub:
     def service_states(self):
         c = self.cache
         health = c["server"].get("health", False)
-        eng = c["docker_engine"]
-        cont = c["docker_container"]
         procs = c["procs"]
         s = {
-            "docker_engine": {"state": "running" if eng == "running" else ("stopped" if eng == "stopped" else "unknown"),
-                              "detail": "engine answering" if eng == "running" else "Docker Desktop is not running"},
-            "server_docker": {"state": "running" if cont else "stopped",
-                              "detail": cont or ("no container" if eng == "running" else "needs Docker")},
             "server_python": {"state": "running" if "server_python" in procs else "stopped",
                               "detail": f"pid {procs['server_python']}" if "server_python" in procs else "not running"},
             "gui": {"state": "running" if "gui" in procs else "stopped",
@@ -1073,7 +834,7 @@ class Hub:
                 v["state"], v["detail"] = "busy", self.busy[k]
         mode = "none"
         if health:
-            mode = "docker" if cont else ("python" if "server_python" in procs else "external")
+            mode = "python" if "server_python" in procs else "external"
         return s, mode
 
     def snapshot(self):
@@ -1095,18 +856,12 @@ class Hub:
             "services": services,
             "usb": {"enabled": link.enabled, "phase": link.phase, "port": link.device or link.find_port_cached(),
                     "status": link.status, "rate": link.board_rate, "range": link.board_range},
-            "board_wifi": self.board_listener.snapshot() if self.board_listener else {"listening": False},
             "board": dict(self.board, age=None if not self.board["last_line_t"] else round(time.time() - self.board["last_line_t"], 1)),
-            "firmware": dict(self.fw, profiles=self.fw_profiles(), secrets_present=(SKETCH / "secrets.h").exists(),
-                             age=None if not self.fw["finished_t"] else round(time.time() - self.fw["finished_t"], 1)),
             "config": {"env_present": (ROOT / ".env").exists(), "forward_url_set": bool(self.env_forward())},
             "project": self.cache["git"],
             "sim": self._sim_snapshot(),
-            "emu": self.emu.snapshot(),
             "phone_url": self.phone_url,
-            "phone_url_https": self.phone_url_https,
             "build": BUILD,
-            "emu_input": self.emu.running and self.forward_control is True and not self.armed,
         }
 
     # ---- our firmware's own reports (/armstate): when they are fresh, the ESP, not the virtual arm, is the truth ----
@@ -1198,7 +953,7 @@ class Hub:
 
     def chat_since(self, since=0):
         return {"messages": [m for m in self.chat if m["id"] > since], "state": self.task.get("state", "idle"),
-                "ai": "groq" if AGENT.api_key() else "keywords", "voice": VOICE.available()}
+                "ai": "groq" if AGENT.api_key() else "keywords"}
 
     # ---- the arm's front door (server.py /arm/...): typed/spoken requests AND buttons both go there when it is running; only typed/spoken
     # requests ever reach the AI (a button already names its action) ----
@@ -1341,7 +1096,7 @@ class Hub:
 
     def _do_action(self, act, plan, st, tid=0):
         """The quick commands the AI can ask for: status, go_home, magnet. Fixed menu: no coordinates, nothing the model wrote reaches the arm."""
-        bad = PRE.check_action(plan, st, st.get("source") != "esp32" or self.armed or self.emu.running)
+        bad = PRE.check_action(plan, st, st.get("source") != "esp32" or self.armed)
         if bad:
             return self._fail(bad)
         if act == "status":
@@ -1509,7 +1264,7 @@ class Hub:
         d["trial"] = dict(self.trial)
         n = name or self.tune.get("name") or self.trial.get("name")
         esp = self.esp_state()
-        d["board"] = {"esp": bool(esp), "pose_speeds": bool(esp and esp.get("poseSpeeds")), "armed": bool(self.armed or self.emu.running),
+        d["board"] = {"esp": bool(esp), "pose_speeds": bool(esp and esp.get("poseSpeeds")), "armed": bool(self.armed),
                       "mirror": bool(self.mirror["on"] and self.link.connected)}
         if n:
             try:
@@ -1556,7 +1311,7 @@ class Hub:
         elif not (self.mirror["on"] and self.link.connected):
             raise ValueError("nothing is carrying the run out on a real arm: either switch mirror mode on (Arm and board page, board on USB) "
                              "or run Our firmware so it reports from the board")
-        if not (self.armed or self.emu.running):
+        if not (self.armed):
             raise ValueError("the output is SAFE: arm it first, because a trial moves the real arm")
         allowed = CALIB.allowed_scale(name, tuned)
         if not (0.3 <= scale <= allowed + 1e-9):
@@ -1648,7 +1403,7 @@ class Hub:
         if reverse:
             seq = SEQ.reverse(seq)
         if run and self.esp_state():                   # the ESP32 runs it itself
-            if not (self.armed or self.emu.running):
+            if not (self.armed):
                 raise ValueError("the output is SAFE: arm it first, because this would move the real arm")
             r = self._http("/sequence", {"poses": seq["poses"]}, timeout=2.0)
             self._run_once, self._esp_run = len(seq["poses"]), r["id"]
@@ -1766,21 +1521,6 @@ class Hub:
         with self.sim_lock:
             return self._pose_snapshot()
 
-    def emu_action(self, d):
-        a = d.get("action")
-        if a == "start":
-            self.push_calibration()                 # the firmware reads /calibration at boot
-            self.emu.start(str(d.get("firmware", "ours")), str(d.get("preset", "home_wifi")))
-        elif a == "stop":
-            self.emu.stop()
-        elif a == "link":
-            fields = {k: d[k] for k in ("preset", "rtt_ms", "jitter_ms", "loss", "tls_cpu_ms", "keepalive") if k in d}
-            self.emu.set_link(str(d.get("path", "both")), **fields)
-        elif a == "outage":
-            self.emu.outage(str(d.get("path", "esp")), d.get("seconds", 3))
-        else:
-            raise ValueError("unknown action")
-
     def hello(self):
         return {"status": self.snapshot(), "packets": list(self.packets)[-120:],
                 "board": list(self.board_lines)[-200:],
@@ -1790,7 +1530,6 @@ class Hub:
         for fn in (self._stream_reader, self._pump, self._poller, self._sim_loop, self._esp_loop, self._front_loop):
             threading.Thread(target=fn, daemon=True).start()
         threading.Thread(target=self._ticker, daemon=True).start()
-        threading.Thread(target=self._boot_calibration, daemon=True).start()
         self.set_forward(False)                     # start SAFE: the server must not forward until ARMED
 
     def _ticker(self):
@@ -1805,7 +1544,6 @@ class Hub:
             self.link.update(NEUTRAL)
         except Exception:
             pass
-        self.emu.stop()
         self.set_forward(True)                      # leave the server as it behaved before the hub existed
         self.link.close()
 
@@ -1927,13 +1665,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, HUB.tune_status((q.get("name") or [None])[0]))
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
-        if path == "/api/boardlink":
-            L = HUB.board_listener
-            if not L:
-                return self._json(404, {"error": "the board link is off: it needs the hub started with --lan (the launcher does that)"})
-            host = lan_ip()
-            snippet = '#define MIRROR_HOST "%s"\n#define MIRROR_PORT %d\n#define MIRROR_KEY "%s"\n' % (host, L.port, L.key)
-            return self._json(200, {"host": host, "port": L.port, "snippet": snippet})
         if path == "/api/chat":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
             try:
@@ -1953,11 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/events":
             return self._events()
         if path == "/":
-            path = "/studio/index.html" if (STATIC / "studio" / "index.html").is_file() and "studio" in self.path else "/index.html"
-        elif path in ("/legacy", "/legacy.html"):
             path = "/index.html"
-        elif path in ("/studio", "/studio/"):
-            path = "/studio/index.html"
         f = (STATIC / path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file():
             return self._json(404, {"error": "not found"})
@@ -1998,30 +1725,9 @@ class Handler(BaseHTTPRequestHandler):
             HUB.remove_client(q)
 
     # ---- POST ----
-    def _transcribe(self):
-        """A recording from the Chat page's microphone button (raw 16 kHz mono 16-bit PCM) -> {"text", "stop", "ms"}. The text is only shown; asking is a separate step."""
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = 0
-        if n <= 0 or n > VOICE.MAX_BYTES:
-            return self._json(400, {"error": "no recording, or one longer than %d seconds" % VOICE.MAX_SECONDS})
-        raw = self.rfile.read(n)
-        if not VOICE.available():
-            return self._json(501, {"error": "speech to text is not installed: pip install faster-whisper"})
-        try:
-            return self._json(200, VOICE.transcribe(raw))
-        except VOICE.VoiceError as e:
-            return self._json(400, {"error": str(e)})
-        except Exception as e:                         # model download failed, out of memory: say so, never take the hub down
-            HUB.log("voice", "transcription failed: %s: %s" % (type(e).__name__, str(e)[:160]))
-            return self._json(500, {"error": "the speech model could not run: %s" % str(e)[:120]})
-
     def do_POST(self):
         if not self._host_ok() or self.headers.get("X-Hub") != "1":
             return self._json(403, {"error": "forbidden"})
-        if self.path.split("?")[0] == "/api/transcribe":
-            return self._transcribe()
         path, d = self.path.split("?")[0], self._body()
         try:
             if path == "/api/arm":
@@ -2034,25 +1740,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {})
             if path == "/api/input":
                 st = clean_state(d)
-                ctl = HUB.emu.ctl_url()             # emulator running: sticks travel over its controller link
-                virtual = ctl is not None and HUB.forward_control is True
-                if not HUB.armed and not virtual:
+                if not HUB.armed:
                     return self._json(200, {"sent": False, "reason": "safe"})
                 try:
-                    if ctl:
-                        req = urllib.request.Request(ctl + "/input", data=json.dumps(wire_from_internal(st)).encode(), method="POST",
-                                                     headers={"Content-Type": "application/json"})
-                        urllib.request.urlopen(req, timeout=3).read()
-                    else:
-                        HUB._http("/input", wire_from_internal(st), timeout=1.0)
+                    HUB._http("/input", wire_from_internal(st), timeout=1.0)
                     return self._json(200, {"sent": True})
                 except Exception:
                     return self._json(502, {"sent": False, "reason": "local server unreachable"})
             if path == "/api/sim":              # the virtual arm: damper, tool length, calibration, home, saved positions
                 push = push_rate = False
-                if d.get("calibration_from") == "end":
-                    ok, msg = HUB.load_end_calibration()
-                    return self._json(200 if ok else 409, {"ok": ok, "error": None if ok else msg, "message": msg, "sim": HUB._sim_snapshot()})
                 if ("calibration" in d or "tool" in d) and HUB.armed and HUB.mirror["on"]:
                     return self._json(409, {"error": "switch the output to SAFE first: changing the calibration or the tool length would move the real arm"})
                 with HUB.sim_lock:
@@ -2155,12 +1851,6 @@ class Handler(BaseHTTPRequestHandler):
                         HUB.cell.toggle() if d["magnet"] == "toggle" else HUB.cell.set_magnet(bool(d["magnet"]))
                     snap = HUB.cell.snapshot()
                 return self._json(200, {"ok": True, "world": snap})
-            if path == "/api/emu":              # the emulated ESP32 and its network
-                try:
-                    HUB.emu_action(d)
-                except RuntimeError as e:
-                    return self._json(409, {"error": str(e)})
-                return self._json(200, {"ok": True, "emu": HUB.emu.snapshot()})
             if path == "/api/board":
                 cmd = str(d.get("cmd", "")).strip()
                 if not BOARD_CMD_RE.match(cmd):
@@ -2172,9 +1862,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"enabled": HUB.link.enabled})
             if path == "/api/service":
                 ok, msg = HUB.service_action(str(d.get("name", "")), str(d.get("action", "")))
-                return self._json(200 if ok else 409, {"ok": ok, "message": msg})
-            if path == "/api/firmware":
-                ok, msg = HUB.firmware_job(str(d.get("action", "")), str(d.get("profile", "usb")))
                 return self._json(200 if ok else 409, {"ok": ok, "message": msg})
             return self._json(404, {"error": "not found"})
         except (ValueError, TypeError) as e:
@@ -2191,25 +1878,6 @@ def lan_ip():
         return "127.0.0.1"
 
 
-def board_key():
-    """The key the board gives when it connects over WiFi: MIRROR_KEY in the environment, else one made once and kept in .hub_boardkey (git-ignored)."""
-    k = os.environ.get("MIRROR_KEY", "").strip()
-    if len(k) >= 8:
-        return k
-    f = ROOT / ".hub_boardkey"
-    try:
-        k = f.read_text().strip()
-    except OSError:
-        k = ""
-    if len(k) < 8:
-        k = secrets.token_urlsafe(12)
-        try:
-            f.write_text(k)
-        except OSError:
-            pass
-    return k
-
-
 def main():
     global HUB, HTTPD
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2218,10 +1886,8 @@ def main():
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
     ap.add_argument("--lan", action="store_true",
                     help="also serve other devices on the network (a phone), which need the key printed in the link; see launch.py")
-    ap.add_argument("--no-board-link", action="store_true", help="with --lan, do not listen for the board's WiFi connection on port+2")
-    ap.add_argument("--no-https", action="store_true", help="with --lan, do not also serve HTTPS on port+1 (the phone's microphone needs it)")
     ap.add_argument("--send-speed", action="store_true",
-                    help="also send the damper to the arm as maxSpeed (needs the modified firmware in firmware/rarm)")
+                    help="also send the damper to the arm as maxSpeed")
     ap.add_argument("--no-serial", action="store_true", help="never open the COM port (use when Sam's exe drives the board: only one program can hold the port)")
     ap.add_argument("--mirror", action="store_true", help="start with mirror mode on (the board follows the virtual arm, doing its own IK)")
     args = ap.parse_args()
@@ -2251,36 +1917,11 @@ def main():
         raise SystemExit(f"Cannot listen on {bind}:{args.port} ({e}). Is the hub already running?")
     httpd.daemon_threads = True
     HTTPD = httpd
-    httpsd = None
-    if args.lan and not args.no_https:
-        try:
-            cert_p, key_p = TLS.ensure_cert(ROOT / ".hub_cert", TLS.local_ips([lan_ip()]))
-            httpsd = TLS.TlsServer((bind, args.port + 1), Handler, cert_p, key_p)
-            HUB.phone_url_https = f"https://{lan_ip()}:{args.port + 1}/?key={LAN_TOKEN}"
-            https_print = "certificate fingerprint (SHA-256): " + TLS.fingerprint(cert_p)
-        except Exception as e:                      # cryptography missing, port busy: the plain link still works, only the phone's microphone does not
-            httpsd = None
-            https_print = "HTTPS for the phone is off (%s: %s)" % (type(e).__name__, str(e)[:100])
-    board_print = ""
-    if args.lan and not args.no_board_link:
-        try:
-            HUB.board_listener = NETLINK.BoardListener(HUB.link, board_key(), port=args.port + 2, bind=bind, log=lambda t: HUB.log("hub", t))
-            board_print = "Board over WiFi (no USB cable): listening on port %d; the Arm and board page shows the lines for the board's secrets.h" % HUB.board_listener.start()
-        except Exception as e:                      # port busy: USB and everything else still work
-            HUB.board_listener = None
-            board_print = "Board over WiFi is off (%s: %s)" % (type(e).__name__, str(e)[:100])
     HUB.start()
-    if httpsd:
-        threading.Thread(target=httpsd.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{args.port}"
     print(f"Robot arm hub on {url}  (output starts SAFE; Ctrl+C to stop)")
     if HUB.phone_url:
         print(f"On your phone (same WiFi): {HUB.phone_url}", flush=True)
-        if HUB.phone_url_https:
-            print(f"On your phone, HTTPS (needed for the microphone; accept the certificate warning once): {HUB.phone_url_https}", flush=True)
-        print(https_print, flush=True)
-        if board_print:
-            print(board_print, flush=True)
     if not args.no_open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
@@ -2289,12 +1930,7 @@ def main():
         pass
     finally:
         HUB.shutdown()
-        if HUB.board_listener:
-            HUB.board_listener.close()
         httpd.server_close()
-        if httpsd:
-            httpsd.shutdown()
-            httpsd.server_close()
 
 
 if __name__ == "__main__":

@@ -260,9 +260,19 @@ class Frontdoor:
                 pass
 
 
+def led_signal(job):
+    """What a light panel needs, from the latest job (None before the first one): the contract's "led" word plus the three lamps
+    (ready / working / error) Theo's Raspberry Pi drives. done, stopped and "nothing yet" are READY; waiting and moving are WORKING;
+    error and attention (a person is needed) are ERROR. A client that cannot reach this at all should show ERROR itself."""
+    led = job["led"] if job else "idle"
+    lamps = {"ready": led in ("idle", "done", "stopped"), "working": led in ("waiting", "moving"), "error": led in ("error", "attention")}
+    return {"led": led, "lamps": lamps, "status": job["status"] if job else "idle", "step": job["step"] if job else 0,
+            "of": job["of"] if job else 0, "message": job["message"] if job else ""}
+
+
 def handle_http(front, method, path, body=b""):
     """The placeholder HTTP face, as a pure function so any server can mount it: returns (status code, dict).
-        POST /request   {contract request} -> reply            GET /job    -> latest job_status (404 before the first job)
+        POST /request   {contract request} -> reply            GET /job    -> latest job_status (404 before the first job)    GET /led -> the three lamps (never 404)
         POST /stop      {}                 -> reply            GET /state  -> {"busy", "at_home", "keys", "ready", ...}
         POST /teach     {"action": where|save|home|constant|preview|list, ...} -> {"ok", ...}   GET /boxes -> what is saved and what is missing"""
     route = urllib.parse.urlsplit(path).path
@@ -278,6 +288,8 @@ def handle_http(front, method, path, body=b""):
     if (method, route) == ("GET", "/job"):
         j = front.job()
         return (200, j) if j else (404, {"error": "no job yet"})
+    if (method, route) == ("GET", "/led"):
+        return 200, led_signal(front.job())
     if (method, route) == ("GET", "/state"):
         return 200, front.state()
     if (method, route) == ("GET", "/boxes"):

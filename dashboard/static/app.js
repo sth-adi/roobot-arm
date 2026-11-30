@@ -37,7 +37,7 @@ function toast(msg, kind = "") {
 /* ===================================================================== state */
 const S = { st: null, packets: [], board: [], logs: {}, ok: false, lastState: null, ppsHist: [], pose: null };
 const cfg = { rate: 30 };   // damper: fastest joint speed in deg/s, mirrored from the hub's virtual arm
-const LOG_SRC = [["hub", "Hub"], ["server_docker", "Server (Docker)"], ["server_python", "Server (Python)"], ["gui", "Controller GUI"], ["docker_engine", "Docker Desktop"], ["firmware", "Firmware"]];
+const LOG_SRC = [["hub", "Hub"], ["server_python", "Server (Python)"], ["gui", "Controller GUI"]];
 
 /* ===================================================================== engine
    One loop for the whole app: reads the chosen controller source, draws it, and sends input while ARMED.
@@ -86,7 +86,7 @@ function engine(ts) {
   requestAnimationFrame(engine);
 }
 function maybeSend(ts, st) {
-  const should = E.source !== "server" && S.st && (S.st.armed || S.st.emu_input) && S.ok;
+  const should = E.source !== "server" && S.st && S.st.armed && S.ok;
   for (const b of BUTTONS) if (st.buttons[b]) E.sticky[b] = true;      // a tap shorter than one request still gets sent
   if (should) {
     const buttons = Object.assign({}, st.buttons, E.sticky);
@@ -160,13 +160,10 @@ function setLink(svg, id, on) {
 function attention(st) {
   const items = [];
   const sv = st.services, usb = st.usb;
-  if (sv.docker_engine.state === "stopped") items.push({ t: "Docker Desktop is not running, so the Docker server cannot start.", a: { label: "Start Docker", act: "svc", name: "docker_engine", action: "start" } });
-  if (!st.server.health) items.push({ t: "The local server is not running. Nothing can be received until it is.", a: sv.docker_engine.state === "running" ? { label: "Start server", act: "svc", name: "server_docker", action: "start" } : { label: "Open Services", act: "go", page: "services" } });
-  if (st.forward_control === false) items.push({ t: "The server image cannot pause forwarding yet, so SAFE cannot stop the network path. Rebuild it.", a: { label: "Rebuild server", act: "svc", name: "server_docker", action: "restart" } });
+  if (!st.server.health) items.push({ t: "The local server is not running. Nothing can be received until it is.", a: { label: "Start server", act: "svc", name: "server_python", action: "start" } });
   if (!st.config.forward_url_set) items.push({ t: "No FORWARD_URL in .env: the local server will not forward to an end server.", a: { label: "Open Project", act: "go", page: "project" } });
   if (usb.phase === "busy") items.push({ t: "The board's COM port is held by another program (the GUI or the Arduino Serial Monitor).", a: { label: "Open Services", act: "go", page: "services" } });
   if (usb.phase === "waiting" && usb.enabled) items.push({ t: "No ESP32 found on USB. Plug it in with a data cable, or work on the preview.", a: null });
-  if (!st.firmware.secrets_present) items.push({ t: "secrets.h is missing, so the firmware cannot be built.", a: { label: "Open Firmware", act: "go", page: "firmware" } });
   return items;
 }
 function mountOverview(root) {
@@ -185,10 +182,9 @@ function mountOverview(root) {
   <div class="cols">
     <section class="sec"><h2>Needs attention</h2><div class="todo" id="o-todo"><div class="skel"></div></div></section>
     <section class="sec"><h2>Launch</h2><div class="rows" id="o-launch">
-      <div style="grid-template-columns:1fr auto"><div><div>Local server</div><div class="note">Starts the Docker container that receives input.</div></div><button class="btn" data-act="svc" data-name="server_docker" data-action="start">${icon("play", "sm")}Start</button></div>
+      <div style="grid-template-columns:1fr auto"><div><div>Local server</div><div class="note">Receives input from the controller and the pages.</div></div><button class="btn" data-act="svc" data-name="server_python" data-action="start">${icon("play", "sm")}Start</button></div>
       <div style="grid-template-columns:1fr auto"><div><div>Controller window</div><div class="note">The pygame window for a physical controller.</div></div><button class="btn" data-act="svc" data-name="gui" data-action="start">${icon("game-controller", "sm")}Open</button></div>
       <div style="grid-template-columns:1fr auto"><div><div>Drive from the browser</div><div class="note">Virtual sticks, browser gamepad and preview.</div></div><button class="btn" data-act="go" data-page="control">${icon("sliders-horizontal", "sm")}Open</button></div>
-      <div style="grid-template-columns:1fr auto"><div><div>Build the firmware</div><div class="note">Compile or upload the ESP32 sketch.</div></div><button class="btn" data-act="go" data-page="firmware">${icon("hammer", "sm")}Open</button></div>
     </div></section>
   </div>`;
   const svg = $("#map", root);
@@ -213,7 +209,7 @@ function mountOverview(root) {
       const live = st.pps > 0, armed = st.armed;
       const lvl = (c) => c;
       setNode(svg, "input", live ? "ok" : "idle", "controller or browser", live ? `${f1(st.pps)} pkt/s` : "idle");
-      setNode(svg, "local", sv.health ? "ok" : "bad", { docker: "Docker", python: "Python", external: "external", none: "not running" }[sv.mode] || "", sv.health ? "up" : "down");
+      setNode(svg, "local", sv.health ? "ok" : "bad", { python: "Python", external: "external", none: "not running" }[sv.mode] || "", sv.health ? "up" : "down");
       const endLevel = !sv.health || !fw.configured ? "idle" : sv.forward_enabled === false ? "idle" : fw.ok === false ? "bad" : fw.ok ? "ok" : "warn";
       setNode(svg, "end", lvl(endLevel), "forwarding target", !fw.configured ? "not set" : sv.forward_enabled === false ? "paused (SAFE)" : fw.ok === false ? "failing" : fw.ok ? "forwarding" : "waiting");
       const bl = usb.phase === "open" ? "ok" : usb.phase === "busy" || usb.phase === "suspended" ? "warn" : "idle";
@@ -224,7 +220,7 @@ function mountOverview(root) {
       const u = svg.querySelector("#lkU"), t = svg.querySelector("#tpU");
       u.classList.toggle("on", armed && live && usb.phase === "open"); t.classList.toggle("on", armed && live && usb.phase === "open");
       const lb = (name) => root.querySelector(`#o-launch [data-name="${name}"]`);
-      for (const n of ["server_docker", "gui"]) { const b = lb(n), sv2 = st.services[n].state; if (b) { b.disabled = sv2 === "running" || sv2 === "busy"; b.lastChild.textContent = sv2 === "running" ? "Running" : (n === "gui" ? "Open" : "Start"); } }
+      for (const n of ["server_python", "gui"]) { const b = lb(n), sv2 = st.services[n].state; if (b) { b.disabled = sv2 === "running" || sv2 === "busy"; b.lastChild.textContent = sv2 === "running" ? "Running" : (n === "gui" ? "Open" : "Start"); } }
       // attention list
       const items = attention(st);
       $("#o-todo", root).innerHTML = (items.length ? items : [{ good: 1, t: "Nothing needs attention.", a: null }]).concat(
@@ -259,7 +255,6 @@ function padSVG() {
     <g class="btnp" data-b="start"><circle class="part" id="p-start" cx="348" cy="170" r="10"/></g><text class="lab" x="348" y="192">Start</text>
   </svg>`;
 }
-const OUTS = [["OUT1", 25, "LX", "Left stick, left and right"], ["OUT2", 26, "LY", "Left stick, up and down"], ["OUT3", 27, "RX", "Right stick, left and right"], ["OUT4", 32, "RY", "Right stick, up and down"]];   // the USB jog sketch (Arm and board page)
 /* The virtual arm: two views drawn from the pose the hub streams (the sim in sim/armsim.py runs in the hub, not here). */
 function armViewsHTML() {
   const dots = (p, r) => [0, 1, 2, 3, 4].map((i) => `<circle class="jnt${i === 4 ? " tip" : ""}" id="av-${p}${i}" r="${i === 4 ? r + 2 : r}" cx="0" cy="0"/>`).join("");
@@ -310,28 +305,6 @@ function mountControl(root) {
           <option value="stock">Stock UWE-RArm firmware, as shipped</option>
           <option value="improved">Reference (this repo's model)</option></select>
           <div class="note" id="c-model-n"></div></div>
-      </section>
-      <section class="sec" id="emu-sec"><h2>Emulated ESP32 and network</h2>
-        <p class="lead">Runs the real firmware code on this computer as an ESP32 that polls the local server over a simulated network. While it runs, the arm drawn above is the emulated servos, and the sticks on this page travel over the controller link (even while output is SAFE: nothing reaches the real arm). The link numbers are assumptions until calibrated against the board.</p>
-        <div class="inline"><label class="muted" for="e-fw">Firmware</label><select id="e-fw"><option value="ours">Our firmware (stock + patches, magnet and sequences)</option><option value="patched">Stock + damper patch only</option><option value="stock">Stock UWE-RArm, as shipped</option><option value="rarm">Rewrite (firmware/rarm)</option></select>
-          <label class="muted" for="e-preset">Network</label><select id="e-preset"></select>
-          <button class="btn sm" id="e-go" type="button">Start emulator</button><span class="st idle" id="e-state">Off</span></div>
-        <div class="note" id="e-err" style="color:var(--bad)"></div>
-        <div id="e-live" hidden>
-          <div class="inline" style="margin-top:14px"><label class="muted" for="e-path">Link</label><select id="e-path"><option value="esp">ESP32 to server</option><option value="ctl">Controller to server</option><option value="both">Both</option></select>
-            <select id="e-lp" aria-label="Link preset"></select>
-            <label class="muted" for="e-rtt">Round trip</label><input type="number" id="e-rtt" min="0" max="2000" step="5" style="width:72px"><span class="muted">ms</span>
-            <label class="muted" for="e-jit">Jitter</label><input type="number" id="e-jit" min="0" max="2000" step="5" style="width:72px"><span class="muted">ms</span>
-            <label class="muted" for="e-loss">Loss</label><input type="number" id="e-loss" min="0" max="50" step="0.5" style="width:64px"><span class="muted">%</span>
-            <label class="muted"><input type="checkbox" id="e-keep"> reuse connection</label>
-            <button class="btn sm" id="e-apply" type="button">Apply</button><button class="btn sm" id="e-drop" type="button">Drop link 3 s</button></div>
-          <div class="strip" style="margin-top:14px">
-            <div><div class="k">ESP32 polls</div><div class="v" id="e-polls">-</div><div class="sub" id="e-polls-s"></div></div>
-            <div><div class="k">Poll time</div><div class="v" id="e-ms">-</div><div class="sub" id="e-ms-s"></div></div>
-            <div><div class="k">Longest stall</div><div class="v" id="e-gap">-</div><div class="sub">longest gap between loop passes</div></div>
-            <div><div class="k">Links</div><div class="v s" id="e-links">-</div><div class="sub" id="e-links-s"></div></div>
-          </div>
-        </div>
       </section>
       <section class="sec"><h2>Damper</h2>
         <p class="lead">The fastest any joint may move, in degrees per second. It applies to the sticks, Go home and replay. All four joints are slowed together, so the tool keeps to its path. A joint is never faster than this.</p>
@@ -416,58 +389,6 @@ function mountControl(root) {
     const v = modelSel.value, r = await api("/api/sim", { model: v === "improved" ? "improved" : "stock", patch: v === "stock-patch" });
     if (!r.ok) toast(r.error || "The hub is not reachable", "bad");
   });
-  // emulated ESP32 and network
-  const eFw = $r("#e-fw"), ePre = $r("#e-preset"), eLp = $r("#e-lp"), ePath = $r("#e-path");
-  const emu = async (body) => { const r = await api("/api/emu", body); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); return r; };
-  $r("#e-go").addEventListener("click", async () => {
-    const e = S.st && S.st.emu;
-    if (e && (e.state === "running" || e.state === "building")) await emu({ action: "stop" });
-    else await emu({ action: "start", firmware: eFw.value, preset: ePre.value });
-  });
-  $r("#e-apply").addEventListener("click", async () => {
-    const preset = eLp.value, body = { action: "link", path: ePath.value };
-    if (preset) body.preset = preset;
-    else Object.assign(body, { rtt_ms: +$r("#e-rtt").value, jitter_ms: +$r("#e-jit").value, loss: +$r("#e-loss").value / 100, keepalive: $r("#e-keep").checked });
-    await emu(body);
-  });
-  $r("#e-drop").addEventListener("click", () => emu({ action: "outage", path: ePath.value, seconds: 3 }));
-  let eShown = "";
-  const emuUpdate = (e) => {
-    const go = $r("#e-go"), state = $r("#e-state"), busy = e && (e.state === "running" || e.state === "building");
-    if (e && !ePre.options.length) {
-      const names = Object.keys(e.presets);
-      ePre.innerHTML = names.map((n) => `<option>${n}</option>`).join(""); ePre.value = "home_wifi";
-      eLp.innerHTML = `<option value="">custom values</option>` + names.map((n) => `<option>${n}</option>`).join("");
-    }
-    go.textContent = busy ? "Stop emulator" : "Start emulator";
-    eFw.disabled = ePre.disabled = !!busy;
-    state.className = "st " + (!e || e.state === "off" ? "idle" : e.state === "error" ? "bad" : e.state === "building" ? "warn" : "ok");
-    state.textContent = !e ? "Off" : { off: "Off", building: "Compiling the firmware...", running: `Running ${e.firmware} for ${Math.round(e.uptime)} s`, error: "Stopped" }[e.state];
-    $r("#e-err").textContent = e ? e.error : "";
-    $r("#e-live").hidden = !(e && e.state === "running");
-    if (!e || e.state !== "running") { eShown = ""; return; }
-    const n = e.net, L = e.links;
-    $r("#e-polls").textContent = n ? n.polls : "-";
-    $r("#e-polls-s").textContent = n ? `${n.poll_fails} failed, ${n.connects} connections` : "waiting for the first poll";
-    $r("#e-ms").textContent = n ? `${f1(n.poll_ms_mean, 0)} ms` : "-";
-    $r("#e-ms-s").textContent = n ? `95% under ${f1(n.poll_ms_p95, 0)} ms, worst ${f1(n.poll_ms_max, 0)} ms` : "";
-    $r("#e-gap").textContent = n ? `${f1(n.loop_gap_ms_max, 0)} ms` : "-";
-    const lk = (k) => `${L[k].preset}${L[k].outage_s > 0 ? " (down)" : ""}`;
-    $r("#e-links").textContent = `ESP32 ${lk("esp")}, controller ${lk("ctl")}`;
-    $r("#e-links-s").textContent = `last request: ESP32 ${f1(L.esp.stats.last_delay_ms, 0)} ms, controller ${f1(L.ctl.stats.last_delay_ms, 0)} ms`;
-    const L0 = L[ePath.value === "both" ? "esp" : ePath.value], sig = JSON.stringify([ePath.value, L0.profile]);
-    if (sig !== eShown && !root.querySelector("#e-live").contains(document.activeElement)) {
-      eShown = sig;
-      eLp.value = L0.preset in e.presets ? L0.preset : "";
-      $r("#e-rtt").value = L0.profile.rtt_ms; $r("#e-jit").value = L0.profile.jitter_ms;
-      $r("#e-loss").value = +(L0.profile.loss * 100).toFixed(2); $r("#e-keep").checked = !!L0.profile.keepalive;
-    }
-  };
-  ePath.addEventListener("change", () => { eShown = ""; });
-  eLp.addEventListener("change", () => { if (eLp.value && S.st && S.st.emu && S.st.emu.presets[eLp.value]) {
-    const p = S.st.emu.presets[eLp.value];
-    $r("#e-rtt").value = p.rtt_ms; $r("#e-jit").value = p.jitter_ms; $r("#e-loss").value = +(p.loss * 100).toFixed(2); $r("#e-keep").checked = !!p.keepalive; } });
-  for (const id of ["#e-rtt", "#e-jit", "#e-loss", "#e-keep"]) $r(id).addEventListener("input", () => { eLp.value = ""; });
   // actions
   $r("#a-home").addEventListener("click", async () => { const r = await api("/api/sim", { home: true }); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); });
   $r("#a-clear").addEventListener("click", async () => { const r = await api("/api/sim", { clear_saved: true }); toast(r.ok ? "Saved positions cleared" : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad"); });
@@ -500,7 +421,6 @@ function mountControl(root) {
       const armed = st.armed;
       const el = $r("#c-send");
       if (E.source === "server") { el.className = "st idle"; el.textContent = "Not sending from this page"; }
-      else if (!armed && st.emu_input) { el.className = "st ok"; el.textContent = E.sending ? "Sending to the emulated ESP32 (output is SAFE)" : "Emulator ready, waiting to send"; }
       else if (!armed) { el.className = "st warn"; el.textContent = "Virtual arm only: output is SAFE"; }
       else if (E.sending) { el.className = "st bad"; el.textContent = "Sending to the arm"; }
       else { el.className = "st warn"; el.textContent = "ARMED, waiting to send"; }
@@ -518,7 +438,6 @@ function mountControl(root) {
       $r("#c-rate-v").textContent = cfg.rate > 0 ? `${cfg.rate} deg/s` : "no limit";
       $r("#c-rate-n").textContent = sm && sm.model === "stock" && !sm.patch ? "The stock firmware has no speed limiter: this setting is ignored in this mode." : cfg.rate > 0 ? `A 90 degree joint move takes at least ${Math.round(90 / cfg.rate)} s.` : "No limit: joints are capped at 180 deg/s.";
       if (!dirty && st.sim) fill(st.sim);
-      emuUpdate(st.emu);
     },
     frame(st) {
       const k = (id) => $r("#p-" + id);
@@ -617,8 +536,6 @@ function mountPackets(root) {
   };
 }
 
-/* ===================================================================== pages: board */
-const lineClass = (l) => /HOLD|lost|busy|not connected|failed|error/i.test(l) ? "w" : /WiFi OK|input active|Time OK|settings:/i.test(l) ? "g" : /^(JOG|#\d)/.test(l) ? "m" : "";
 function termAppend(term, t, line, cls) {
   const hint = term.querySelector(":scope > .m:only-child");
   if (hint) hint.remove();
@@ -629,287 +546,10 @@ function termAppend(term, t, line, cls) {
   while (term.childElementCount > 400) term.firstChild.remove();
   if (near) term.scrollTop = term.scrollHeight;
 }
-function mountBoard(root) {
-  root.innerHTML = `
-  <div class="strip">
-    <div><div class="k">USB port</div><div class="v s" id="b-port">-</div><div class="sub" id="b-port-s"></div></div>
-    <div><div class="k">Input source</div><div class="v s" id="b-src">-</div><div class="sub">what the board is obeying</div></div>
-    <div><div class="k">Board WiFi</div><div class="v s" id="b-wifi">-</div><div class="sub">from its log</div></div>
-    <div><div class="k">Speed at full stick</div><div class="v s" id="b-rate">-</div><div class="sub" id="b-rate-s"></div></div>
-    <div><div class="k">Servo travel</div><div class="v s" id="b-range">-</div><div class="sub">assumed range of the pulse span</div></div>
-  </div>
-  <div id="b-msg"></div>
-  <div class="cols">
-    <section class="sec" style="border-top:0"><h2>Board log</h2><p class="lead">Everything the ESP32 prints over USB, live.</p>
-      <div class="tools"><button class="btn sm" id="b-pause" type="button">${icon("pause", "sm")}<span>Pause</span></button><button class="btn sm" id="b-clear" type="button">${icon("trash", "sm")}Clear</button>
-        <button class="btn sm" id="b-show" type="button">Read settings</button></div>
-      <div class="term tall" id="b-term" role="log" aria-live="off"></div></section>
-    <div>
-      <section class="sec" style="border-top:0"><h2>Board over WiFi (no USB cable)</h2>
-        <p class="lead">The board can connect out to this PC and be driven exactly like over USB: mirror mode, the board log, the settings. Add three lines to the sketch's <span class="mono">secrets.h</span>, flash it once over USB, and from then on it connects by itself whenever it is on the same WiFi. Not encrypted, so only on a network you trust. USB wins when both are connected.</p>
-        <div class="inline" style="flex-wrap:wrap;gap:8px"><span class="st idle" id="w-st">-</span><button class="btn sm" id="w-show" type="button">Show the lines for secrets.h</button><button class="btn sm" id="w-copy" type="button" hidden>Copy</button></div>
-        <pre class="mono" id="w-snip" hidden></pre>
-        <p class="note" id="w-note"></p>
-      </section>
-      <section class="sec"><h2>Mirror the virtual arm</h2>
-        <p class="lead">The real arm follows the virtual one: sticks, home (B), sequences and their speeds all run in the virtual arm with its inverse kinematics, and the hub streams to the board over USB: the joint angles, or, with the current USB sketch, the tool position, so that the board runs Sam's inverse kinematics itself. It only moves while the output is ARMED, never faster than 60 deg/s, and it holds still if the stream stops. Off until you switch it on.</p>
-        <div class="inline" style="flex-wrap:wrap;gap:8px"><button class="btn" id="m-on" type="button">Mirror: off</button><span class="st idle" id="m-st">off</span></div>
-        <div class="note" id="m-ik" style="margin-top:8px"></div>
-        <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:6px"><button class="btn sm" id="m-calend" type="button">Load the arm's calibration from the end server</button><span class="note" id="m-calsrc"></span></div>
-        <p class="note" style="margin-top:10px">Before trusting a sequence, find out which joint is which: arm the output with mirror on, press a joint, and watch which part of the real arm nudges (about 8 degrees, slowly). Joint 1 is the base, then shoulder, elbow, wrist. If the wrong part moves, change the map below.</p>
-        <div class="inline" style="flex-wrap:wrap;gap:8px" id="m-test">${[1, 2, 3, 4].map((j) => `<button class="btn sm" data-j="${j}" type="button">Nudge joint ${j}</button>`).join("")}</div>
-        <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:10px"><label class="muted">Joint to channel map <input id="m-map" value="3,2,1,0" style="width:90px" aria-label="Joint to channel map"></label><button class="btn sm" id="m-map-set" type="button">Send to board</button></div>
-        <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:10px"><label class="muted">Pulse range (us) <input id="m-pulse" value="500,2400" style="width:110px" aria-label="Pulse width at 0 and at 180 degrees"></label><button class="btn sm" id="m-pulse-set" type="button">Send to board (500,2400 is Sam's)</button></div>
-        <p class="note">Mirror mode uses Sam's servo mapping: 500 us at 0 degrees to 2400 us at 180 degrees, 90 degrees at 1450 us, because the model's joint angles and the trained limits and homes are in that convention. That is the default and what the board starts with. Press the button to put it back after any change; the optional checks below only matter if the real arm clearly disagrees with the screen.</p>
-        <details class="sidesec" id="m-pose" style="margin-top:12px"><summary><b>Optional:</b> check the real arm against the model (one pose and a ruler)</summary>
-          <p class="note">With mirror on and the output armed, press the button: the arm goes to a tall pose. Then measure the tool tip with a ruler: how far <b>out</b> it is from the base's turning axis (horizontal distance), and how <b>high</b> above the table. The page shows what each possible servo mapping would put the tip at, and which your numbers are nearer to. You do not need to be precise: the predictions are about 9 cm apart, so a reading a centimetre out cannot change the answer.</p>
-          <div class="inline" style="flex-wrap:wrap;gap:8px"><button class="btn sm" id="m-pose-go" type="button">Go to the test pose</button></div>
-          <div class="note" id="m-pred" style="margin-top:8px"></div>
-          <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:8px"><label class="muted">Tip is this far out (mm) <input id="m-out" type="number" step="5" style="width:78px"></label>
-            <label class="muted">and this high (mm) <input id="m-up" type="number" step="5" style="width:78px"></label><button class="btn sm" id="m-judge" type="button">Which is nearer?</button></div>
-          <div class="note" id="m-verdict" style="margin-top:8px"></div>
-          <div class="inline" style="margin-top:6px"><button class="btn sm" id="m-judge-send" type="button" hidden>Send that range to the board</button></div>
-        </details>
-        <details class="sidesec" id="m-check" style="margin-top:10px"><summary><b>Advanced:</b> fit the exact range from two measured angles (only if the check above says neither)</summary>
-          <p class="note">Mirror mode turns joint angles into pulses with a straight line (the pulse range above). Whether that line suits your servos can only be measured. With mirror on, the output armed and the arm at home (press B first), use a phone inclinometer or a protractor:</p>
-          <ol class="note" style="padding-left:18px"><li>Pick a joint and press <b>Hold at 45&deg;</b>. When it stops, measure where it really is and type that in. Do the same for <b>135&deg;</b>.</li>
-            <li>Press <b>Work out the pulse range</b>. It says which range makes the arm match the model, and whether Sam's 500 to 2400 us or the earlier guess of 1000 to 2000 us is the closer one.</li>
-            <li>If it differs, press <b>Send to board</b>. Press <b>Release joint</b> when you are done.</li></ol>
-          <p class="note"><b>How to read each joint</b> (the other joints at home). Base: degrees from fully left, so 90 is straight ahead and 135 is 45&deg; to the right. Shoulder: the upper arm's angle above horizontal, pointing forward, so 90 is straight up. Elbow: 90 plus the forearm's slope above horizontal, with the upper arm vertical, so 90 is a level forearm. Wrist: 90 plus the tool's slope above horizontal, with the forearm level, so 90 is a level tool. The joint goes to 45 or 135 servo degrees and can reach the table: keep clear.</p>
-          <div class="inline" style="flex-wrap:wrap;gap:8px"><label class="muted">Joint <select id="m-cj" aria-label="Joint to check"><option value="1">1 base</option><option value="2" selected>2 shoulder</option><option value="3">3 elbow</option><option value="4">4 wrist</option></select></label>
-            <button class="btn sm" id="m-c45" type="button">Hold at 45&deg;</button><button class="btn sm" id="m-c135" type="button">Hold at 135&deg;</button><button class="btn sm" id="m-crel" type="button">Release joint</button><span class="note" id="m-cstate"></span></div>
-          <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:8px"><label class="muted">Measured at 45&deg; <input id="m-m45" type="number" step="0.5" style="width:78px"></label>
-            <label class="muted">Measured at 135&deg; <input id="m-m135" type="number" step="0.5" style="width:78px"></label><button class="btn sm" id="m-cfit" type="button">Work out the pulse range</button></div>
-          <div class="note" id="m-fit" style="margin-top:8px"></div>
-          <div class="inline" style="margin-top:6px"><button class="btn sm" id="m-fit-send" type="button" hidden>Send to board</button></div>
-        </details>
-        <p class="note" id="m-cal" style="color:var(--warn)" hidden>The joint limits are still the defaults (0 to 180 for every joint). Set what each joint can safely do on the Control page before the real arm moves: with the defaults the arm can be told to go to the very end of a servo's travel.</p>
-        <p class="note">Channels are the board's outputs in the order of the pin map below (0 = OUT1 GPIO25 ... 3 = OUT4 GPIO32). The default 3,2,1,0 is how the arm is wired for Sam's firmware: joint 1 on GPIO32, 2 on GPIO27, 3 on GPIO26, 4 on GPIO25. The board remembers it.</p></section>
-      <section class="sec"><h2>USB link</h2>
-        <p class="lead">The hub opens the board's COM port to read its log and send settings. Only one program can hold the port.</p>
-        <div class="inline"><button class="btn" id="b-usb" type="button"></button><span class="note" id="b-usb-n"></span></div></section>
-      <section class="sec"><h2>Outputs</h2><p class="lead">Last positions the board reported. They update when the input changes.</p><div id="b-outs"></div>
-        <p class="note">Position lives on the board: a reset or power cycle returns every output to centre.</p></section>
-      <section class="sec"><h2>Pin map</h2><table class="pins"><thead><tr><th>Output</th><th>Pin</th><th>Stick</th></tr></thead><tbody>${OUTS.map((o) => `<tr><td>${o[0]}</td><td>GPIO${o[1]}</td><td>${o[2]}</td></tr>`).join("")}</tbody></table>
-        <p class="note" style="margin-top:8px">Servo pulses: 50 Hz, 1000 to 2000 us, centre 1500 us.</p></section>
-    </div>
-  </div>`;
-  const $r = (s) => $(s, root), term = $r("#b-term");
-  let paused = false;
-  S.board.slice(-200).forEach((b) => termAppend(term, b.t, b.line, lineClass(b.line)));
-  if (!term.childElementCount) term.innerHTML = '<span class="m">No board output yet. Lines appear here as soon as the ESP32 is on USB and prints something.</span>';
-  $r("#b-pause").addEventListener("click", () => { paused = !paused; $r("#b-pause span").textContent = paused ? "Resume" : "Pause"; });
-  $r("#b-clear").addEventListener("click", () => { term.innerHTML = ""; });
-  $r("#b-show").addEventListener("click", async () => { const r = await api("/api/board", { cmd: "!show" }); if (!r.ok) toast("The USB link is not open", "bad"); });
-  $r("#b-usb").addEventListener("click", async () => { await api("/api/usb", { enabled: !(S.st && S.st.usb.enabled) }); });
-  $r("#m-on").addEventListener("click", async () => {
-    const on = !(S.st && S.st.mirror && S.st.mirror.on), r = await api("/api/mirror", { action: on ? "on" : "off" });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad");
-  });
-  $r("#w-show").addEventListener("click", async () => {
-    let j = {};
-    try { j = await (await fetch("/api/boardlink")).json(); } catch (e) { /* hub not reachable */ }
-    const snip = $r("#w-snip");
-    if (!j.snippet) { toast(j.error || "The hub is not reachable", "bad"); return; }
-    snip.textContent = j.snippet; snip.hidden = false; $r("#w-copy").hidden = false;
-    $r("#w-note").textContent = "These are this PC's address and the hub's key for the board. If the PC's address changes (another network), change MIRROR_HOST and flash again, or give the PC a fixed address on your router.";
-  });
-  $r("#w-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($r("#w-snip").textContent); toast("Lines copied", "ok"); } catch (e) { /* select by hand */ } });
-  $r("#m-calend").addEventListener("click", async () => {
-    const r = await api("/api/sim", { calibration_from: "end" });
-    toast(r.ok ? (r.message || "Calibration loaded") : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad");
-  });
-  $r("#m-test").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-j]"); if (!b) return;
-    const r = await api("/api/mirror", { action: "test", joint: Number(b.dataset.j) });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad");
-  });
-  let fitted = null, judged = null, predKey = "";
-  const loadPred = async (force) => {
-    const r = await api("/api/mirror", { action: "predict" });
-    if (!r.ok || !r.mirror || !r.mirror.prediction) return;
-    const p = r.mirror.prediction, key = JSON.stringify(p.board);
-    if (!force && key === predKey) return;
-    predKey = key;
-    $r("#m-pred").innerHTML = `The model puts the tool tip <b>${p.model.reach} mm out and ${p.model.height} mm up</b>. The board is using ${p.board[0]} to ${p.board[1]} us. Where the real tip should be, depending on what the servos really follow:`
-      + `<ul style="margin:4px 0 0;padding-left:18px">${p.predictions.map((q) => `<li>${esc(q.name)}: <b>${q.reach} mm out, ${q.height} mm up</b></li>`).join("")}</ul>`;
-  };
-  $r("#m-pose-go").addEventListener("click", async () => { const r = await api("/api/mirror", { action: "test_pose" }); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); });
-  $r("#m-judge").addEventListener("click", async () => {
-    const out = $r("#m-out").value, up = $r("#m-up").value, box = $r("#m-verdict");
-    judged = null; $r("#m-judge-send").hidden = true;
-    if (out === "" || up === "") { box.textContent = "Type in both numbers first."; return; }
-    const r = await api("/api/mirror", { action: "judge", reach: Number(out), height: Number(up) });
-    if (!r.ok) { box.innerHTML = `<span style="color:var(--bad)">${esc(r.error || "The hub is not reachable")}</span>`; return; }
-    const j = r.mirror.judge, cur = r.mirror.prediction.board, same = j.lo === cur[0] && j.hi === cur[1];
-    if (j.verdict === "clear") {
-      box.innerHTML = `Your tip is nearest to <b>${esc(j.nearest)}</b>: ${j.distance_mm} mm away, against ${j.other_mm} mm for the other. ` + (same ? "That is the range the board is already using, so the mapping is right: keep it." : `The board is not using that range. Press the button to send it.`);
-      if (!same) { judged = j; $r("#m-judge-send").textContent = `Send ${j.lo} to ${j.hi} us to the board`; $r("#m-judge-send").hidden = false; }
-    } else if (j.verdict === "unclear") {
-      box.innerHTML = `Your tip is between the two (${j.distance_mm} mm from the nearest, ${j.other_mm} mm from the other, and they are ${j.separation_mm} mm apart). Measure again, taking care to measure from the base's turning axis and from the table. If it stays in between, the servos may follow a third range: use the Advanced fit.`;
-    } else {
-      box.innerHTML = `<b>Your tip matches neither</b> (${j.distance_mm} mm from the nearest). So the pulse range is probably not the main problem. Check these, in this order: which part of the arm each joint moves (the Nudge test and the joint to channel map), a joint turning the wrong way (enter its limits reversed on the Control page), the tool length, and the joint limits.`;
-    }
-  });
-  $r("#m-judge-send").addEventListener("click", async () => {
-    if (!judged) return;
-    const r = await api("/api/mirror", { action: "pulse", lo: judged.lo, hi: judged.hi });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); else { toast("Pulse range sent to the board", "ok"); $r("#m-pulse").value = judged.lo + "," + judged.hi; setTimeout(() => loadPred(true), 800); }
-  });
-  loadPred(true);
-  const holdAngle = async (deg) => { const r = await api("/api/mirror", { action: "angle", joint: Number($r("#m-cj").value), deg }); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); };
-  $r("#m-c45").addEventListener("click", () => holdAngle(45));
-  $r("#m-c135").addEventListener("click", () => holdAngle(135));
-  $r("#m-crel").addEventListener("click", async () => { await api("/api/mirror", { action: "angle_off" }); });
-  $r("#m-cfit").addEventListener("click", async () => {
-    const a = $r("#m-m45").value, b = $r("#m-m135").value, box = $r("#m-fit");
-    if (a === "" || b === "") { box.textContent = "Type in both measured angles first."; return; }
-    const r = await api("/api/mirror", { action: "fit", cmd_a: 45, meas_a: Number(a), cmd_b: 135, meas_b: Number(b) });
-    fitted = null; $r("#m-fit-send").hidden = true;
-    if (!r.ok) { box.innerHTML = `<span style="color:var(--bad)">${esc(r.error || "The hub is not reachable")}</span>`; return; }
-    const f = r.mirror.fit, used = r.mirror.board_used;
-    fitted = f; $r("#m-fit-send").hidden = false;
-    const verdict = f.closest === "sam" ? "closer to Sam's 500 to 2400 us" : "closer to the earlier guess of 1000 to 2000 us";
-    box.innerHTML = `The board was using <b>${used[0]} to ${used[1]} us</b>. From your two measurements the range that makes the arm match the model is <b>${f.lo} to ${f.hi} us</b> (${f.us_per_deg} us per degree, 90&deg; at ${f.us_at_90} us). That is ${verdict} (${f.distance_sam_us} us from Sam's, ${f.distance_earlier_us} us from the earlier guess). Measure the other joints as well: a single joint can be off by itself.`;
-  });
-  $r("#m-fit-send").addEventListener("click", async () => {
-    if (!fitted) return;
-    const r = await api("/api/mirror", { action: "pulse", lo: fitted.lo, hi: fitted.hi });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); else { toast("Pulse range sent to the board", "ok"); $r("#m-pulse").value = fitted.lo + "," + fitted.hi; }
-  });
-  $r("#m-pulse-set").addEventListener("click", async () => {
-    const [lo, hi] = $r("#m-pulse").value.split(",").map((v) => Number(v.trim()));
-    const r = await api("/api/mirror", { action: "pulse", lo, hi });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); else toast("Pulse range sent to the board", "ok");
-  });
-  $r("#m-map-set").addEventListener("click", async () => {
-    const r = await api("/api/mirror", { action: "map", map: $r("#m-map").value.split(",").map((v) => Number(v.trim())) });
-    if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); else toast("Map sent to the board", "ok");
-  });
-  $r("#b-outs").innerHTML = OUTS.map((o, i) => `<div class="meter"><span>${o[0]}</span><div class="bar mid"><i id="b-o${i}" style="width:0"></i></div><span class="n" id="b-on${i}">-</span></div>`).join("");
-  return {
-    board(b) { if (!paused) termAppend(term, b.t, b.line, lineClass(b.line)); },
-    update() {
-      const st = S.st; if (!st) return; const u = st.usb;
-      $r("#b-port").textContent = u.port || "none";
-      $r("#b-port-s").textContent = { open: "open", busy: "held by another program", waiting: "not detected", off: "link switched off", suspended: "released for upload" }[u.phase];
-      $r("#b-src").textContent = st.board.source === "usb" ? "USB" : st.board.source === "wifi" ? "WiFi" : "unknown";
-      $r("#b-wifi").textContent = st.board.wifi === true ? "connected" : st.board.wifi === false ? "not connected" : "unknown";
-      $r("#b-rate").textContent = u.rate == null ? "-" : u.rate + " deg/s";
-      $r("#b-rate-s").textContent = u.rate === 0 ? "no limit" : "";
-      $r("#b-range").textContent = u.range == null ? "-" : u.range + " deg";
-      const msg = { waiting: "No board detected. Plug the ESP32 in with a data cable. The page keeps looking by itself.",
-        busy: "The COM port is held by another program. Close the Arduino Serial Monitor, or stop the controller window under Services.",
-        suspended: "The port is released while firmware uploads.", off: "The USB link is switched off, so the board is not being read." }[u.phase];
-      $r("#b-msg").innerHTML = msg ? `<div class="err" style="margin-bottom:16px">${esc(msg)}</div>` : "";
-      $r("#b-usb").textContent = u.enabled ? "Turn link off" : "Turn link on";
-      const bw = st.board_wifi || {};
-      $r("#w-st").className = "st " + (bw.connected ? "ok" : bw.listening ? "idle" : "bad");
-      $r("#w-st").textContent = bw.connected ? "the board is connected over WiFi (" + (bw.peer || "") + ")" : bw.listening ? "waiting for the board on port " + bw.port : "off (the hub was not started with --lan)";
-      const mi = st.mirror || {};
-      $r("#m-on").textContent = mi.on ? "Mirror: on (press to switch off)" : "Mirror: off (press to switch on)";
-      $r("#m-st").className = "st " + (mi.active ? "run" : mi.on ? "warn" : "idle");
-      $r("#m-st").textContent = mi.testing ? "nudging joint " + mi.testing : mi.active ? "the real arm is following" : mi.on ? "on, waiting for ARM and the USB board" : "off";
-      root.querySelectorAll("#m-test button").forEach((b) => { b.disabled = !mi.active; });
-      ["#m-c45", "#m-c135", "#m-pose-go"].forEach((id) => { $r(id).disabled = !mi.active; });
-      if (mi.pulse && JSON.stringify(mi.pulse) !== predKey) loadPred(true);
-      $r("#m-cstate").textContent = mi.angle ? `holding joint ${mi.angle.joint} at ${mi.angle.deg} servo degrees` : "";
-      const why = mi.board_ik == null ? "the sketch on the board is older: flash the USB jog sketch on the Firmware page"
-        : mi.board_ik === "missing" ? "the board has not got the calibration yet" : mi.tool !== mi.board_tool ? `the hub's tool length is ${mi.tool} mm and the board's is ${mi.board_tool} mm: load the calibration below`
-        : "a joint test is running";
-      $r("#m-ik").textContent = mi.ik === "board" ? "Inverse kinematics: on the board (Sam's code, with the arm's calibration). The hub sends the tool position."
-        : "Inverse kinematics: in the hub, which sends joint angles (" + why + ").";
-      $r("#m-calsrc").textContent = "Calibration now: " + ({ "end server": "from the end server", cache: "from the last one saved", "set by hand": "set by hand", default: "the defaults (no joint reversed)" }[mi.cal_source] || mi.cal_source || "-");
-      $r("#m-calend").disabled = !!(mi.on && st.armed);
-      const lim = st.sim && st.sim.limits;
-      $r("#m-cal").hidden = !(mi.on && lim && lim.every((l) => l[0] === 0 && l[1] === 180));
-      $r("#b-usb-n").textContent = u.enabled ? "On: opens the port when a board is plugged in." : "Off: the port is free for other tools.";
-      const pos = st.board.pos;
-      OUTS.forEach((o, i) => {
-        const bar = $r("#b-o" + i), n = $r("#b-on" + i);
-        if (pos) { const v = (pos[i] - 1500) / 500; bar.style.left = (v >= 0 ? 50 : 50 + v * 50) + "%"; bar.style.width = Math.abs(v) * 50 + "%"; n.textContent = Math.round(pos[i]) + " us"; }
-        else { bar.style.width = "0"; n.textContent = "-"; }
-      });
-    },
-  };
-}
-
-/* ===================================================================== pages: firmware */
-function mountFirmware(root) {
-  root.innerHTML = `
-  <div class="cols">
-    <div>
-      <section class="sec" style="border-top:0;padding-top:0"><h2>Swap the firmware on the board</h2>
-        <p class="lead">Flash the USB jog sketch onto the ESP32, built once and kept so swapping back is just an upload.</p>
-        <div class="rows" id="f-profiles"></div>
-        <p class="note" id="f-pnote" style="margin-top:8px"></p></section>
-      <section class="sec"><h2>ESP32 sketch (USB jog)</h2>
-        <p class="lead">arduino/arm_receiver, built for the ESP32 Dev Module with arduino-cli.</p>
-        <div class="rows">
-          <div style="grid-template-columns:150px 1fr"><span class="muted">Port</span><span class="mono" id="f-port">-</span></div>
-          <div style="grid-template-columns:150px 1fr"><span class="muted">WiFi and URL file</span><span id="f-sec"></span></div>
-          <div style="grid-template-columns:150px 1fr"><span class="muted">Last job</span><span id="f-last"></span></div>
-        </div>
-        <div class="inline" style="margin-top:14px"><button class="btn primary" id="f-compile" type="button">${icon("hammer", "sm")}Compile</button>
-          <button class="btn" id="f-upload" type="button">${icon("upload-simple", "sm")}Upload</button><span class="note" id="f-why"></span></div>
-        <div id="f-prog" class="bar" style="margin-top:14px" hidden><i style="width:35%;animation:shimmer 1.2s linear infinite"></i></div>
-      </section>
-      <section class="sec"><h2>Size</h2>
-        <div class="meter"><span>Flash</span><div class="bar"><i id="f-flash" style="width:0"></i></div><span class="n" id="f-flash-n">-</span></div>
-        <div class="meter"><span>Memory</span><div class="bar"><i id="f-ram" style="width:0"></i></div><span class="n" id="f-ram-n">-</span></div>
-        <p class="note">Shown after a successful compile.</p></section>
-      <section class="sec"><h2>Before you upload</h2>
-        <p class="note">Uploading resets the board. Outputs return to centre, so a connected arm will move there. The hub releases the COM port for the upload and takes it back afterwards. Upload is only offered while the output is SAFE.</p></section>
-    </div>
-    <section class="sec" style="border-top:0;padding-top:0"><h2>Build output</h2><div class="term tall" id="f-term" role="log" aria-live="off"></div></section>
-  </div>`;
-  const $r = (s) => $(s, root), term = $r("#f-term");
-  (S.logs.firmware || []).forEach((l) => termAppend(term, l.t, l.line, /error|fail/i.test(l.line) ? "w" : ""));
-  if (!term.childElementCount) term.innerHTML = '<span class="m">No build output yet. Press Compile to see it here.</span>';
-  const run = async (a) => { const r = await api("/api/firmware", { action: a }); if (!r.ok) toast(r.message || r.error, "bad"); };
-  const runP = async (a, profile) => { const r = await api("/api/firmware", { action: a, profile }); if (!r.ok) toast(r.message || r.error, "bad"); };
-  $r("#f-profiles").addEventListener("click", (e) => { const b = e.target.closest("button[data-fa]"); if (b && !b.disabled) runP(b.dataset.fa, b.dataset.fp); });
-  let pSig = "";
-  $r("#f-compile").addEventListener("click", () => run("compile"));
-  $r("#f-upload").addEventListener("click", () => run("upload"));
-  return {
-    log(l) { if (l.src === "firmware") termAppend(term, l.t, l.line, /error|fail/i.test(l.line) ? "w" : ""); },
-    update() {
-      const st = S.st; if (!st) return; const fw = st.firmware, u = st.usb, running = fw.state === "running";
-      $r("#f-port").textContent = u.port || "not detected";
-      $r("#f-sec").innerHTML = fw.secrets_present ? `<span class="st ok">secrets.h found</span>` : `<span class="st bad">secrets.h missing: copy secrets.example.h and fill it in</span>`;
-      $r("#f-last").innerHTML = running ? `<span class="st run">${esc(fw.action)} running</span>` : fw.finished_t ? `<span class="st ${fw.state === "ok" ? "ok" : "bad"}">${esc(fw.action)} ${fw.state === "ok" ? "succeeded" : "failed"}, ${ageStr(fw.age)} ago</span>` : `<span class="st idle">nothing run yet</span>`;
-      $r("#f-prog").hidden = !running;
-      const profs = fw.profiles || [], busyP = running ? fw.profile : null;
-      const canFlash = !running && !st.armed && !!u.port;
-      const sig = JSON.stringify([profs, running, busyP, canFlash]);
-      if (sig !== pSig) {
-        pSig = sig;
-        $r("#f-profiles").innerHTML = profs.map((p) => {
-          const badge = p.on_board ? `<span class="st ok">on the board</span> ` : "";
-          const built = !p.built ? `<span class="st idle">not built</span>` : p.stale ? `<span class="st bad">changed, needs rebuild</span>` : `<span class="st ok">built${p.flash_pct != null ? `, ${p.flash_pct}% flash` : ""}</span>`;
-          const sp = busyP === p.id ? ` <span class="st run">${esc(fw.action)} running</span>` : "";
-          return `<div style="grid-template-columns:1fr auto"><div><div>${esc(p.label)} ${badge}${built}${sp}</div><div class="note">${esc(p.desc)}</div></div>
-            <div class="inline"><button class="btn" type="button" data-fa="compile" data-fp="${esc(p.id)}"${running ? " disabled" : ""}>${icon("hammer", "sm")}Build</button>
-            <button class="btn primary" type="button" data-fa="swap" data-fp="${esc(p.id)}"${canFlash ? "" : " disabled"}>${icon("upload-simple", "sm")}${p.on_board ? "Reflash" : "Flash"}</button></div></div>`;
-        }).join("") || '<span class="muted">No firmware profiles reported. Restart the hub.</span>';
-      }
-      $r("#f-pnote").textContent = running ? "A firmware job is running." : st.armed ? "Switch the output to SAFE to flash." : !u.port ? "Plug the board in to flash." : "Flashing resets the board: the servos go to their start pose.";
-      const canUp = !running && fw.secrets_present && !st.armed && !!u.port;
-      $r("#f-compile").disabled = running || !fw.secrets_present;
-      $r("#f-upload").disabled = !canUp;
-      $r("#f-why").textContent = !fw.secrets_present ? "Compile needs secrets.h." : st.armed ? "Switch to SAFE to upload." : !u.port ? "Plug the board in to upload." : "";
-      if (fw.flash_pct != null) { $r("#f-flash").style.width = fw.flash_pct + "%"; $r("#f-flash-n").textContent = fw.flash_pct + "%"; }
-      if (fw.ram_pct != null) { $r("#f-ram").style.width = fw.ram_pct + "%"; $r("#f-ram-n").textContent = fw.ram_pct + "%"; }
-    },
-  };
-}
 
 /* ===================================================================== pages: services */
 const SVC = [
-  ["docker_engine", "Docker Desktop", "The engine the local server runs on.", ["start"]],
-  ["server_docker", "Local server (Docker)", "Receives controller packets and forwards them. The normal way to run it.", ["start", "stop", "restart"]],
-  ["server_python", "Local server (Python)", "The same server without Docker. Uses port 8000, so run only one of the two.", ["start", "stop", "restart"]],
+  ["server_python", "Local server (Python)", "Receives controller packets and the pages' requests on port 8000.", ["start", "stop", "restart"]],
   ["gui", "Controller window", "The pygame app for a physical Xbox controller. It also holds the board's COM port.", ["start", "stop"]],
 ];
 function mountServices(root) {
@@ -935,7 +575,7 @@ function mountServices(root) {
       $r("#s-rows").innerHTML = SVC.map(([id, name, desc, acts]) => {
         const s = st.services[id], lvl = s.state === "running" ? "ok" : s.state === "busy" ? "run" : "idle";
         const btns = acts.map((a) => {
-          const dis = s.state === "busy" || (a === "start" && s.state === "running") || ((a === "stop" || a === "restart") && s.state === "stopped" && id !== "docker_engine");
+          const dis = s.state === "busy" || (a === "start" && s.state === "running") || ((a === "stop" || a === "restart") && s.state === "stopped");
           return `<button class="btn sm" data-act="svc" data-name="${id}" data-action="${a}" ${dis ? "disabled" : ""}>${icon(lab[a][0], "sm")}${id === "server_python" && a === "restart" ? "Restart" : lab[a][1]}</button>`;
         }).join("");
         return `<div class="svc"><div><div class="name">${name}</div><div class="desc">${esc(desc)}</div></div><span class="st ${lvl}">${s.state}</span><span class="note">${esc(s.detail || "")}</span><div class="actions">${btns}</div></div>`;
@@ -943,8 +583,7 @@ function mountServices(root) {
       const c = st.config, f = st.server.forward;
       const yn = (b, t, f2) => `<span class="st ${b ? "ok" : "warn"}">${b ? t : f2}</span>`;
       $r("#s-cfg").innerHTML = `<div style="grid-template-columns:200px 1fr"><span class="muted">.env file</span>${yn(c.env_present, "found", "missing")}</div>
-        <div style="grid-template-columns:200px 1fr"><span class="muted">End-server address</span>${yn(c.forward_url_set, "set (hidden)", "not set")}</div>
-        <div style="grid-template-columns:200px 1fr"><span class="muted">Firmware secrets.h</span>${yn(st.firmware.secrets_present, "found", "missing")}</div>`;
+        <div style="grid-template-columns:200px 1fr"><span class="muted">End-server address</span>${yn(c.forward_url_set, "set (hidden)", "not set")}</div>`;
       $r("#s-fwd").innerHTML = `<div style="grid-template-columns:200px 1fr"><span class="muted">State</span><span class="st ${st.server.forward_enabled === false ? "idle" : f.ok ? "ok" : f.ok === false ? "bad" : "warn"}">${st.server.forward_enabled === false ? "paused (SAFE)" : f.ok ? "forwarding" : f.ok === false ? "failing" : "waiting"}</span></div>
         <div style="grid-template-columns:200px 1fr"><span class="muted">Sent</span><span class="mono">${f.sent ?? "-"}</span></div>
         <div style="grid-template-columns:200px 1fr"><span class="muted">Failed</span><span class="mono">${f.failed ?? "-"}</span></div>
@@ -1005,7 +644,7 @@ function mountChat(root) {
   <div class="chat">
     <div class="chat-bar"><span id="ch-ai" class="st idle">AI</span><span id="ch-st" class="st idle">idle</span><span class="muted">Every message between you, the AI and the arm is shown here, including the AI's raw reply.</span></div>
     <div id="ch-log" class="chat-log" role="log" aria-live="polite"></div>
-    <form id="ch-form" class="chat-in"><input id="ch-text" autocomplete="off" maxlength="500" placeholder="Tell the arm what to do, e.g. put the key from box 2 on the tray" aria-label="Message"><button class="btn" id="ch-mic" type="button" hidden title="Speak a request: it is typed into the box for you to check, then Send">Mic</button><button class="btn" id="ch-send" type="submit">Send</button></form>
+    <form id="ch-form" class="chat-in"><input id="ch-text" autocomplete="off" maxlength="500" placeholder="Tell the arm what to do, e.g. put the key from box 2 on the tray" aria-label="Message"><button class="btn" id="ch-send" type="submit">Send</button></form>
   </div>`;
   const $r = (q) => root.querySelector(q), log = $r("#ch-log");
   let since = 0, dead = false;
@@ -1043,7 +682,6 @@ function mountChat(root) {
       ai.className = "st " + (j.ai === "groq" ? "ok" : "bad"); ai.textContent = j.ai === "groq" ? "AI: Groq" : "AI: keywords only (no GROQ_API_KEY in .env)";
       st.className = "st " + (busy ? "run" : j.state === "failed" ? "bad" : j.state === "done" ? "ok" : "idle"); st.textContent = j.state;
       $r("#ch-send").disabled = busy;
-      $r("#ch-mic").hidden = !j.voice;
     } catch (e) { /* hub not reachable: try again */ }
     setTimeout(poll, 800);
   };
@@ -1053,197 +691,7 @@ function mountChat(root) {
     if (!r.ok) return toast(r.error || "The hub is not reachable", "bad");
     inp.value = "";
   });
-  /* Voice: record from the microphone, make 16 kHz mono 16-bit audio here, and let the hub turn it into text with a local Whisper model.
-     The text only lands in the box. A plain "stop" is sent at once; anything else waits for Send, so a misheard word cannot move the arm. */
-  const mic = $r("#ch-mic"), inp = $r("#ch-text");
-  let rec = null;
-  const sendClip = async (chunks, rate) => {
-    const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
-    let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
-    const ratio = rate / 16000, m = Math.floor(n / ratio), pcm = new Int16Array(m);
-    for (let i = 0; i < m; i++) {
-      const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio)); let s = 0;
-      for (let k = a; k < b && k < n; k++) s += all[k];
-      const v = Math.max(-1, Math.min(1, s / (b - a))); pcm[i] = v < 0 ? v * 32768 : v * 32767;
-    }
-    const ph = inp.placeholder; inp.placeholder = "Reading the recording (the first time this loads the speech model and can take a minute)..."; mic.disabled = true;
-    try {
-      const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Hub": "1" }, body: pcm.buffer });
-      const j = await r.json();
-      if (!r.ok) return toast(j.error || "Could not read that recording", "bad");
-      if (!j.text) return toast("Heard nothing. Try again, closer to the microphone.", "bad");
-      inp.value = j.text;
-      if (j.stop) $r("#ch-form").requestSubmit();
-      else { inp.focus(); toast("Heard: " + j.text + "  Press Send to run it, or edit it first."); }
-    } catch (e) { toast("The hub is not reachable", "bad"); }
-    finally { inp.placeholder = ph; mic.disabled = false; }
-  };
-  mic.addEventListener("click", async () => {
-    if (rec) return rec.finish();
-    if (!navigator.mediaDevices || !window.isSecureContext) return toast("Browsers only allow the microphone on https or localhost. On the phone, open the HTTPS link from the Services page (or the launcher window), and accept the certificate warning once.", "bad");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(), src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), chunks = [];
-      proc.onaudioprocess = (ev) => chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
-      src.connect(proc); proc.connect(ctx.destination);
-      const timer = setTimeout(() => rec && rec.finish(), 12000);
-      rec = { finish: () => {
-        clearTimeout(timer); rec = null; mic.classList.remove("rec"); mic.textContent = "Mic";
-        proc.disconnect(); src.disconnect(); stream.getTracks().forEach((t) => t.stop());
-        const rate = ctx.sampleRate; ctx.close();
-        return sendClip(chunks, rate);
-      } };
-      mic.classList.add("rec"); mic.textContent = "Stop mic";
-    } catch (e) { toast("Microphone: " + (e.message || e), "bad"); }
-  });
   poll();
-  return { destroy() { dead = true; if (rec) rec.finish(); } };
-}
-
-function mountTune(root) {
-  root.innerHTML = `
-  <div class="cols"><div>
-    <section class="sec" style="border-top:0;padding-top:0"><h2>Speed tuner</h2>
-      <p class="lead">Learns a speed (deg/s) for every move of a sequence by running it again and again in a private copy of the virtual arm, keeping what scores better. Slow where a key is carried or a grab or release is coming, fast everywhere else. The tuning itself only ever runs in simulation; the section below it is what tries the result on the real arm.</p>
-      <div class="inline" style="flex-wrap:wrap;gap:8px">
-        <label class="muted">Sequence <select id="t-seq" aria-label="Sequence"></select></label>
-        <label class="muted">Search length <input id="t-gen" type="number" min="5" max="150" value="40" style="width:70px" aria-label="Generations"></label>
-        <label class="muted"><input id="t-cur" type="checkbox"> start from its saved speeds</label>
-        <button class="btn" id="t-go" type="button">Tune</button><button class="btn" id="t-stop" type="button" hidden>Cancel</button>
-        <span id="t-st" class="st idle">idle</span>
-      </div>
-      <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Limits the tuner must respect (estimates: adjust them after watching the real arm)</summary>
-        <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:6px">
-          <label class="muted">Key slips above (tip mm/s) <input id="t-slip" type="number" value="220" style="width:80px"></label>
-          <label class="muted">Grab or release knocked above (mm/s) <input id="t-knock" type="number" value="110" style="width:80px"></label>
-          <label class="muted">Safety margin <input id="t-margin" type="number" step="0.05" min="0.3" max="1" value="0.85" style="width:70px"></label>
-        </div>
-      </details>
-      <div id="t-prog" class="note" style="margin-top:8px"></div>
-    </section>
-    <section class="sec" id="t-res" hidden><h2>Result</h2><div id="t-sum" class="lead"></div><div id="t-chart"></div><div class="rows" id="t-rows"></div>
-      <div class="inline" style="margin-top:10px;gap:8px"><button class="btn" id="t-apply" type="button">Save speeds into the sequence</button><button class="btn" id="t-clear" type="button">Remove saved speeds</button></div>
-      <p class="note" id="t-note"></p></section>
-    <section class="sec" id="t-trial" hidden><h2>Try it on the real arm</h2>
-      <p class="lead">The simulator has no inertia and its limits are estimates, so the tuned speeds are checked on the arm itself, a fraction of them first. Each rung only opens once the one below went well. What you see afterwards corrects the limits, and the next tuning respects them. <b>This moves the arm: keep clear. The SAFE button and Escape cut the output.</b></p>
-      <div id="t-ready" class="rows"></div>
-      <div class="inline" id="t-rungs" style="flex-wrap:wrap;gap:8px;margin-top:10px"></div>
-      <div id="t-tstate" class="note" style="margin-top:8px"></div>
-      <div class="inline" id="t-verdict" style="flex-wrap:wrap;gap:8px;margin-top:8px" hidden>
-        <span class="muted">How did it go?</span>
-        <button class="btn" data-v="ok" type="button">It went fine</button><button class="btn" data-v="dropped" type="button">The key dropped</button>
-        <button class="btn" data-v="missed" type="button">A grab or release went wrong</button><button class="btn" data-v="rough" type="button">Too rough</button>
-      </div>
-      <button class="btn danger" id="t-abort" type="button" hidden style="margin-top:8px">Abort the run</button>
-      <div id="t-learned" class="note" style="margin-top:10px"></div>
-    </section>
-  </div></div>`;
-  const $r = (q) => root.querySelector(q);
-  let dead = false, seqs = [], shown = null, limitsTouched = false, lastLimitsFor = "";
-  const num = (id) => Number($r(id).value);
-  const post = (body) => api("/api/tune", body);
-  const limits = () => ({ slip_mm_s: num("#t-slip"), knock_mm_s: num("#t-knock"), margin: num("#t-margin") });
-  const spark = (h) => {
-    if (!h || h.length < 2) return "";
-    const w = 360, ht = 70, mx = Math.max(...h), mn = Math.min(...h), r = mx - mn || 1;
-    const pts = h.map((v, i) => `${(i / (h.length - 1) * w).toFixed(1)},${(ht - 6 - (v - mn) / r * (ht - 12)).toFixed(1)}`).join(" ");
-    return `<svg viewBox="0 0 ${w} ${ht}" width="100%" style="max-width:${w}px" role="img" aria-label="Cost per generation, falling from ${mx} to ${mn}"><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2"/></svg><div class="muted" style="font-size:12px">Best cost per generation: ${mx} s to ${mn} s</div>`;
-  };
-  const showResult = (t, seq) => {
-    const res = t.result, sec = $r("#t-res");
-    if (!res || !seq) { sec.hidden = true; return; }
-    sec.hidden = false;
-    const b = res.baseline, u = res.tuned, gain = b.time ? Math.round((1 - u.time / b.time) * 100) : 0;
-    $r("#t-sum").innerHTML = `<b>${b.time} s</b> at ${b.speeds.every((v) => v === b.speeds[0]) ? b.speeds[0] + " deg/s everywhere" : "its saved speeds"} <b>→ ${u.time} s</b> tuned (${gain >= 0 ? gain + "% faster" : -gain + "% slower"}), ${u.failures ? `<span style="color:var(--bad)">${u.failures} failure(s)</span>` : "no failures"}. ${res.evals} simulated runs in ${res.seconds} s.`;
-    $r("#t-chart").innerHTML = spark(res.history);
-    const mx = Math.max(...res.speeds, 1), grid = "display:grid;grid-template-columns:34px 80px 1fr 150px;gap:8px;padding:4px 0";
-    $r("#t-rows").innerHTML = `<div class="muted mono" style="${grid}"><span>#</span><span>action</span><span>tuned speed (deg/s)</span><span>tip start / end mm/s</span></div>` + res.tuned.segments.map((s, i) => {
-      const p = (seq.poses || [])[i] || {};
-      const note = !s.moves ? "no move" : s.holding ? "carrying key" : "";
-      return `<div style="${grid};border-top:1px solid var(--line);align-items:center"><span class="mono">${i + 1}</span><span>${esc(p.action || "")}</span>
-        <span style="display:flex;gap:8px;align-items:center"><span style="display:inline-block;height:8px;width:${Math.round(res.speeds[i] / mx * 160)}px;background:${s.moves ? "var(--accent)" : "var(--line-strong)"}"></span><span class="mono">${res.speeds[i]}</span><span class="muted">${note}</span></span>
-        <span class="mono muted">${s.tip_start} / ${s.tip_end}</span></div>`;
-    }).join("");
-    $r("#t-note").textContent = u.failures ? "This result still fails in the simulation, so it cannot be saved." : "Saving writes a speed on each pose of the sequence file. The virtual arm then uses it every time the sequence runs, including from Chat, and so does the arm when it runs Our firmware (Sam's firmware has no speed per pose).";
-    $r("#t-apply").disabled = !!u.failures || t.state === "running";
-  };
-  const loadSeq = async (name) => {
-    try { shown = await (await fetch("/api/sequences/" + encodeURIComponent(name))).json(); } catch (e) { shown = null; }
-  };
-  const poll = async () => {
-    if (dead || !document.body.contains($r("#t-go"))) return;
-    try {
-      const sel = $r("#t-seq").value, t = await (await fetch("/api/tune" + (sel ? "?name=" + encodeURIComponent(sel) : ""))).json(), busy = t.state === "running";
-      const st = $r("#t-st");
-      st.className = "st " + (busy ? "run" : t.state === "done" ? "ok" : t.state === "failed" ? "bad" : "idle");
-      st.textContent = t.state;
-      $r("#t-go").disabled = busy || !seqs.length; $r("#t-stop").hidden = !busy; $r("#t-seq").disabled = busy;
-      $r("#t-prog").innerHTML = busy ? `Generation ${t.gen} of ${t.of}${t.best != null ? `, best cost so far ${t.best} s` : ""}<div style="height:6px;background:var(--line);margin-top:4px"><div style="height:6px;background:var(--accent);width:${Math.round(t.gen / Math.max(1, t.of) * 100)}%"></div></div>`
-        : t.state === "failed" ? `<span style="color:var(--bad)">${esc(t.error || "failed")}</span>` : "";
-      if (t.name && t.result && (shown == null || shown.name !== t.name)) await loadSeq(t.name);
-      if (t.name && Array.from($r("#t-seq").options).some((o) => o.value === t.name) && !busy && !$r("#t-seq").dataset.touched) $r("#t-seq").value = t.name;
-      showResult(t, shown && t.name === shown.name ? shown : null);
-      fillLimits(t.calib); showTrial(t, !!t.ladder);
-    } catch (e) { /* hub not reachable */ }
-    setTimeout(poll, 700);
-  };
-  $r("#t-seq").addEventListener("change", () => { $r("#t-seq").dataset.touched = "1"; limitsTouched = false; lastLimitsFor = ""; });
-  ["#t-slip", "#t-knock", "#t-margin"].forEach((id) => $r(id).addEventListener("input", () => { limitsTouched = true; }));
-  const fillLimits = (c) => {
-    if (!c || limitsTouched || lastLimitsFor === c.name + JSON.stringify(c.limits)) return;
-    lastLimitsFor = c.name + JSON.stringify(c.limits);
-    $r("#t-slip").value = c.limits.slip_mm_s; $r("#t-knock").value = c.limits.knock_mm_s; $r("#t-margin").value = c.limits.margin;
-  };
-  const showTrial = (t, haveSpeeds) => {
-    const sec = $r("#t-trial"), tr = t.trial || {}, b = t.board || {}, busy = tr.state === "homing" || tr.state === "running";
-    sec.hidden = !(haveSpeeds || tr.name);
-    if (sec.hidden) return;
-    const tick = (ok, yes, no) => `<div style="padding:3px 0"><span class="st ${ok ? "ok" : "bad"}">${ok ? yes : no}</span></div>`;
-    const carried = b.mirror || (b.esp && b.pose_speeds);
-    $r("#t-ready").innerHTML = tick(carried, b.mirror ? "Mirror mode is on: the real arm follows the virtual arm" : "Our firmware is reporting from the board",
-        "Nothing is carrying the run out on a real arm: switch mirror mode on (Arm and board page, board on USB), or run Our firmware")
-      + tick(b.armed, "The output is armed", "The output is SAFE: arm it (top right) when you are ready for the arm to move");
-    const ready = carried && b.armed && !busy && t.state !== "running", lad = t.ladder || { allowed: 0.5, rungs: [0.5, 0.75, 1] };
-    $r("#t-rungs").innerHTML = lad.rungs.map((r) => `<button class="btn" data-scale="${r}" type="button" ${ready && r <= lad.allowed + 1e-9 ? "" : "disabled"}>Run at ${Math.round(r * 100)}%${r <= lad.allowed + 1e-9 ? "" : " (locked)"}</button>`).join("");
-    const names = { homing: "Getting the arm to home grip", running: "Running on the arm", verdict: "Finished: how did it go?", done: "Done", failed: "Did not run", aborted: "Aborted" };
-    $r("#t-tstate").innerHTML = tr.state && tr.state !== "idle" ? `<b>${names[tr.state] || tr.state}</b>${tr.scale ? ` at ${Math.round(tr.scale * 100)}%` : ""}${tr.error ? ` <span style="color:var(--bad)">${esc(tr.error)}</span>` : ""}`
-      + `${tr.predicted ? `<div class="muted">The simulator expects about ${tr.predicted.time} s, tool tip up to ${tr.predicted.hold_mm_s} mm/s while carrying the key and ${tr.predicted.land_mm_s} mm/s arriving at a grab or release.</div>` : ""}`
-      + `${tr.note ? `<div>${esc(tr.note)}</div>` : ""}<div class="mono muted" style="font-size:12px">${(tr.log || []).map(esc).join("<br>")}</div>` : "";
-    $r("#t-verdict").hidden = tr.state !== "verdict"; $r("#t-abort").hidden = !busy;
-    const c = t.calib;
-    $r("#t-learned").innerHTML = c ? `Limits learned from the arm for ${esc(c.name)}: key slips above <b>${c.limits.slip_mm_s}</b> mm/s, grab or release knocked above <b>${c.limits.knock_mm_s}</b> mm/s, margin <b>${c.limits.margin}</b>. ${(c.trials || []).length} real run(s) so far${(c.trials || []).length ? ": " + c.trials.map((x) => `${Math.round(x.scale * 100)}% ${x.outcome}`).join(", ") : ""}.` : "";
-  };
-  $r("#t-rungs").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-scale]"); if (!b || b.disabled) return;
-    const r = await post({ action: "trial", name: $r("#t-seq").value, scale: Number(b.dataset.scale) });
-    if (r.error) toast(r.error, "bad");
-  });
-  $r("#t-verdict").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-v]"); if (!b) return;
-    const r = await post({ action: "verdict", outcome: b.dataset.v });
-    if (r.error) toast(r.error, "bad");
-  });
-  $r("#t-abort").addEventListener("click", () => post({ action: "abort" }));
-  $r("#t-go").addEventListener("click", async () => {
-    const r = await post({ action: "start", name: $r("#t-seq").value, generations: num("#t-gen"), from_current: $r("#t-cur").checked, limits: limits() });
-    if (r.error) toast(r.error, "bad");
-  });
-  $r("#t-stop").addEventListener("click", () => post({ action: "cancel" }));
-  $r("#t-apply").addEventListener("click", async () => {
-    const t = await (await fetch("/api/tune")).json(), r = await post({ action: "apply", name: t.name });
-    if (r.error) return toast(r.error, "bad");
-    toast("Speeds saved into " + t.name, "ok"); await loadSeq(t.name);
-  });
-  $r("#t-clear").addEventListener("click", async () => {
-    const name = $r("#t-seq").value, r = await post({ action: "clear", name });
-    if (r.error) return toast(r.error, "bad");
-    toast("Speeds removed from " + name, "ok"); await loadSeq(name);
-  });
-  (async () => {
-    try { seqs = (await (await fetch("/api/sequences")).json()).sequences || []; } catch (e) { seqs = []; }
-    $r("#t-seq").innerHTML = seqs.length ? seqs.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("") : '<option value="">(no sequences yet: record one on the Robot page)</option>';
-    poll();
-  })();
   return { destroy() { dead = true; } };
 }
 
@@ -1651,16 +1099,10 @@ function mountArm(root) {
         </details>
         <div class="note" style="margin-top:6px">Hold the tip within 2 cm of a key and switch the magnet on to pick it up. Switch it off to let go: it falls onto whatever is below. The X button does the same.</div>
         <div class="note mono" id="w-keys"></div></div>
-      <div class="sidesec"><h2>Emulated ESP32</h2>
-        <div class="inline"><select id="m-fw" aria-label="Firmware"><option value="ours">Ours (stock + patches)</option><option value="patched">Stock + damper patch only</option><option value="stock">Stock, as shipped</option><option value="rarm">Rewrite</option></select>
-          <select id="m-net" aria-label="Network"></select><button class="btn sm" id="m-go" type="button">Start</button></div>
-        <div class="inline" style="margin-top:8px"><span class="st idle" id="m-state">Off</span><button class="btn sm" id="m-drop" type="button" hidden>Drop link 3 s</button></div>
-        <div class="note" id="m-net-s"></div><div class="note" id="m-err" style="color:var(--bad)"></div></div>
       <div class="sidesec"><h2>Input</h2><div class="note mono" id="s-in"></div></div>
       <div class="sidesec" id="s-phone" hidden><h2>On your phone</h2><div class="note">Same WiFi. Open this once, then Add to Home Screen.</div>
         <div class="inline"><input id="s-url" readonly aria-label="Phone link" style="flex:1;min-width:0"><button class="btn sm" id="s-copy" type="button">Copy</button></div>
-        <div id="s-https" hidden><div class="note">With the microphone (HTTPS). The phone warns about the certificate once: continue.</div>
-        <div class="inline"><input id="s-urls" readonly aria-label="Phone link with the microphone" style="flex:1;min-width:0"><button class="btn sm" id="s-copys" type="button">Copy</button></div></div></div>
+        </div>
       <a class="note" href="#/control">More: calibration, damper, network details</a>
     </aside></div>`;
   const $r = (q) => root.querySelector(q);
@@ -1725,11 +1167,6 @@ function mountArm(root) {
     const r = await api("/api/sequence", { load: pkt }); toast(r.ok ? `Loaded ${r.loaded} positions` : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad"); });
   $r("#w-reset").addEventListener("click", () => api("/api/world", { reset: true }));
   $r("#s-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($r("#s-url").value); toast("Link copied", "ok"); } catch (e) { $r("#s-url").select(); } });
-  $r("#s-copys").addEventListener("click", async () => { try { await navigator.clipboard.writeText($r("#s-urls").value); toast("Link copied", "ok"); } catch (e) { $r("#s-urls").select(); } });
-  const emu = async (b) => { const r = await api("/api/emu", b); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); };
-  const fw = $r("#m-fw"), net = $r("#m-net"), go = $r("#m-go");
-  go.addEventListener("click", () => { const e = S.st && S.st.emu; (e && (e.state === "running" || e.state === "building")) ? emu({ action: "stop" }) : emu({ action: "start", firmware: fw.value, preset: net.value }); });
-  $r("#m-drop").addEventListener("click", () => emu({ action: "outage", path: "esp", seconds: 3 }));
   const joints = $r("#v-joints");
   joints.innerHTML = JOINT_NAMES.map((n, i) => `<div class="jr"><span>${n}</span><span class="jb"><i id="vj-b${i}"></i></span><span class="mono" id="vj-a${i}">-</span></div>`).join("");
   const upd = {
@@ -1742,37 +1179,26 @@ function mountArm(root) {
       const st = S.st; if (!st) return;
       const el = $r("#c-send");
       if (E.source === "server") { el.className = "st idle"; el.textContent = "Not sending from this page"; }
-      else if (!st.armed && st.emu_input) { el.className = "st ok"; el.textContent = E.sending ? "Sending to the emulated ESP32" : "Emulator ready"; }
       else if (!st.armed) { el.className = "st warn"; el.textContent = "Virtual arm only: SAFE"; }
       else if (E.sending) { el.className = "st bad"; el.textContent = "Sending to the arm"; }
       else { el.className = "st warn"; el.textContent = "ARMED, waiting"; }
       const sm = st.sim;
       if (sm && document.activeElement !== model) model.value = sm.model === "stock" ? (sm.patch ? "stock-patch" : "stock") : "improved";
-      const e = st.emu, busy = e && (e.state === "running" || e.state === "building");
-      if (e && !net.options.length) { net.innerHTML = Object.keys(e.presets).map((n) => `<option>${n}</option>`).join(""); net.value = "home_wifi"; }
-      go.textContent = busy ? "Stop" : "Start"; fw.disabled = net.disabled = !!busy;
-      const ms = $r("#m-state"); ms.className = "st " + (!e || e.state === "off" ? "idle" : e.state === "error" ? "bad" : e.state === "building" ? "warn" : "ok");
-      ms.textContent = !e ? "Off" : { off: "Off", building: "Compiling...", running: "Running " + e.firmware, error: "Stopped" }[e.state];
-      $r("#m-drop").hidden = !(e && e.state === "running");
-      $r("#m-err").textContent = e ? e.error : "";
-      $r("#m-net-s").textContent = e && e.state === "running" && e.net ? `poll ${f1(e.net.poll_ms_mean, 0)} ms avg, worst stall ${f1(e.net.loop_gap_ms_max, 0)} ms, ${e.net.poll_fails} failed` : "";
       const age = st.last_packet_age;
       $r("#s-in").textContent = `${f1(st.pps, 0)} packets/s, ${age == null ? "none yet" : "last " + f1(age, 1) + " s ago"}`;
       $r("#s-phone").hidden = !st.phone_url;
       if (st.phone_url && $r("#s-url").value !== st.phone_url) $r("#s-url").value = st.phone_url;
-      $r("#s-https").hidden = !st.phone_url_https;
-      if (st.phone_url_https && $r("#s-urls").value !== st.phone_url_https) $r("#s-urls").value = st.phone_url_https;
     },
     frame(st) { padFrame(root, st); },
     pose(p) {
       if (!p || !p.points) return;
       viewer.set(p);
       const m = $r("#v-mode");
-      m.className = "st " + (p.emulated ? "warn" : p.attached ? "run" : "idle");
-      m.textContent = p.emulated ? "Emulated ESP32" : p.attached ? MODE_TEXT[p.mode] || p.mode : "servos released";
+      m.className = "st " + (p.attached ? "run" : "idle");
+      m.textContent = p.attached ? MODE_TEXT[p.mode] || p.mode : "servos released";
       $r("#v-xyz").textContent = `x ${f1(p.xyz[0], 0)}  y ${f1(p.xyz[1], 0)}  z ${f1(p.xyz[2], 0)} mm`;
       $r("#v-status").textContent = p.ik_ok ? p.status : "out of reach: holding position";
-      $r("#v-saved").textContent = p.emulated ? "" : `saved positions: ${p.saved}/20${p.mode === "replay" ? ", replaying #" + (p.replay_idx + 1) : ""}${p.world && p.world.saved_magnet.some(Boolean) ? "  (magnet on at " + p.world.saved_magnet.map((m, i) => (m ? "#" + (i + 1) : "")).filter(Boolean).join(", ") + ")" : ""}`;
+      $r("#v-saved").textContent = `saved positions: ${p.saved}/20${p.mode === "replay" ? ", replaying #" + (p.replay_idx + 1) : ""}${p.world && p.world.saved_magnet.some(Boolean) ? "  (magnet on at " + p.world.saved_magnet.map((m, i) => (m ? "#" + (i + 1) : "")).filter(Boolean).join(", ") + ")" : ""}`;
       const pb = $r("#a-play"); pb.textContent = p.replaying ? "Stop replay" : "Play saved"; pb.setAttribute("aria-pressed", String(!!p.replaying));
       const w = p.world;
       if (w) {
@@ -1800,10 +1226,7 @@ const PAGES = [
   { id: "overview", group: "Monitor", title: "Overview", sub: "Everything at a glance", icon: "squares-four", mount: mountOverview },
   { id: "control", group: "", title: "Control", sub: "Drive from the browser and watch the virtual arm", icon: "game-controller", mount: mountControl },
   { id: "packets", group: "", title: "Packets", sub: "Every controller packet, exactly as sent", icon: "pulse", mount: mountPackets },
-  { id: "board", group: "Hardware", title: "Arm and board", sub: "The ESP32 over USB: log, settings and outputs", icon: "cpu", mount: mountBoard },
-  { id: "firmware", group: "", title: "Firmware", sub: "Compile and upload the ESP32 sketch", icon: "upload-simple", mount: mountFirmware },
   { id: "services", group: "System", title: "Services", sub: "Start and stop what the system runs on", icon: "plugs-connected", mount: mountServices },
-  { id: "tune", group: "Plan", title: "Tune", sub: "Learn a speed for every move of a sequence, then try it on the arm", icon: "gauge", mount: mountTune },
   { id: "ai", group: "", title: "AI and jobs", sub: "Where instruction packets and the AI assistant will plug in", icon: "brain", mount: mountAI },
   { id: "project", group: "", title: "Project", sub: "Repository, commits and how to run the hub", icon: "git-branch", mount: mountProject },
 ];

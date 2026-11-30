@@ -309,3 +309,23 @@ class Teaching(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LedSignalTest(unittest.TestCase):
+    """GET /arm/led: what Theo's Raspberry Pi reads to drive the ready / working / error lamps."""
+
+    def test_every_job_word_lights_exactly_one_lamp(self):
+        import interface as I
+        cases = {None: "ready", "waiting": "working", "moving": "working", "done": "ready", "stopped": "ready", "error": "error", "attention": "error"}
+        for led, lamp in cases.items():
+            job = None if led is None else {"led": led, "status": "x", "step": 1, "of": 2, "message": "m"}
+            lamps = I.led_signal(job)["lamps"]
+            self.assertEqual([k for k, v in lamps.items() if v], [lamp], led)
+
+    def test_it_never_answers_404_even_before_the_first_job(self):
+        import interface as I
+        class F:
+            def job(self): return None
+        code, out = I.handle_http(F(), "GET", "/led")
+        self.assertEqual(code, 200)
+        self.assertEqual(out["led"], "idle")

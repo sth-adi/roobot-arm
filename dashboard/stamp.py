@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def code_stamp():
     h = hashlib.sha1()
-    for base in ("dashboard", "sim", "emu"):
+    for base in ("dashboard", "sim"):
         for d, _, files in sorted(os.walk(os.path.join(ROOT, base))):
             if "__pycache__" in d:
                 continue

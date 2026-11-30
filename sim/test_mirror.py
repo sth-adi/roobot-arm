@@ -1,7 +1,7 @@
 """Mirror mode: the real arm follows the virtual arm's joint angles over USB.
 
 No board is needed: the serial port is a fake that records what the hub would write. This checks the hub side (what is sent, when,
-and that it stops); what the board does with the frames is in arduino/arm_receiver/arm_receiver.ino (compiled from the hub's Firmware page).
+and that it stops); the board side was the old sketch, now removed.
 """
 import os
 import re
@@ -124,56 +124,6 @@ class ArmDegreesTest(unittest.TestCase):
             A.ArmSim().set_stick_speed(1000)
 
 
-class SketchTest(unittest.TestCase):
-    """The board's side, read from the source: the guards that make mirror mode safe must stay in the sketch."""
-
-    @classmethod
-    def setUpClass(cls):
-        with open(os.path.join(ROOT, "arduino", "arm_receiver", "arm_receiver.ino"), encoding="utf-8") as f:
-            cls.src = f.read()
-
-    def test_the_board_caps_its_own_speed_and_the_pulse_range(self):
-        self.assertRegex(self.src, r"POS_MAX_DEG_S\s*=\s*60")
-        self.assertIn("constrain(mirrorUsOf(d[j]), mirrorUsAt0, mirrorUsAt180)", self.src)
-        self.assertIn("curUs[n] += constrain(posGoalUs[n] - curUs[n], -maxStep, maxStep)", self.src)
-
-    def test_bad_frames_are_refused_whole(self):
-        self.assertIn("if (!(d[j] >= 0.0f && d[j] <= 180.0f)) return false;", self.src)     # also rejects NaN
-
-    def test_it_holds_when_frames_stop_and_ignores_wifi_while_mirroring(self):
-        self.assertIn("serial: frames stopped, holding position", self.src)
-        self.assertIn("if (serialActive() || posMode) return;", self.src)
-
-    def test_stick_frames_take_over_and_hold(self):
-        self.assertRegex(self.src, r"posMode = false;\s*holdPos\(\);")
-
-    def test_b_goes_home_in_jog_mode_and_a_stick_or_lost_input_cancels_it(self):
-        self.assertIn("if (i.b && !prevB && !posMode) {", self.src)                       # rising edge of B, jog mode only
-        self.assertIn("for (int n = 0; n < 4; n++) posGoalUs[n] = mirrorUsOf(90.0f);", self.src)   # home = 90 degrees, like the virtual arm
-        self.assertIn("} else if (homing && stickMoved) {", self.src)
-        self.assertRegex(self.src, r"if \(homing\) \{\s*homing = false;")                  # fail-safe path stops homing too
-        self.assertIn("min(POS_MAX_DEG_S, degPerS)", self.src)                              # homing never exceeds the cap or the jog speed setting
-
-    def test_mirror_pulses_follow_sams_servo_mapping(self):
-        self.assertIn("float mirrorUsAt0 = 500.0f, mirrorUsAt180 = 2400.0f;", self.src)       # ESP32Servo attach(pin, 500, 2400) in UWE-RArm
-        self.assertIn("float mirrorUsOf(float deg) { return mirrorUsAt0 + deg * (mirrorUsAt180 - mirrorUsAt0) / 180.0f; }", self.src)
-        us = lambda deg: 500.0 + deg * (2400.0 - 500.0) / 180.0                              # the same formula, as Sam writes it
-        self.assertEqual((us(0), us(180), round(us(90))), (500.0, 2400.0, 1450))
-        self.assertIn("!pulse needs lo,hi", self.src)                                         # and it can be changed without a reflash
-        self.assertIn("lo >= 400 && hi <= 2600 && hi - lo >= 600", self.src)
-
-    def test_mirror_speeds_use_the_mirror_scale(self):
-        self.assertIn("(posMode ? (mirrorUsAt180 - mirrorUsAt0) / 180.0f : usPerDeg)", self.src)
-
-    def test_leaving_mirror_mode_cannot_make_a_joint_jump_into_the_jog_window(self):
-        self.assertIn("min((float)PULSE_MIN_US, curUs[n]), max((float)PULSE_MAX_US, curUs[n])", self.src)
-
-    def test_the_channel_map_is_validated(self):
-        self.assertIn("a != b && a != c && a != d && b != c && b != d && c != d", self.src)
-        self.assertIsNotNone(re.search(r'jointMap\[4\] = \{3, 2, 1, 0\}', self.src))
-
-
-
 class PoseFramesTest(unittest.TestCase):
     """Mirror mode with the inverse kinematics on the board: the hub sends the tool-tip pose and the real arm's calibration."""
     REAL = ([[11, 180], [0, 115], [161, 21], [0, 180]], [95, 115, 27, 127])
@@ -224,33 +174,6 @@ class PoseFramesTest(unittest.TestCase):
         link.ser.read = lambda n: b"mirror ik: supported, calibration missing\n"
         link.service(now=7.0)
         self.assertEqual(link.ser.out, [])
-
-
-class SketchIkTest(unittest.TestCase):
-    """What the sketch does with pose frames (the maths itself is tested natively in test_ik_board.py)."""
-    @classmethod
-    def setUpClass(cls):
-        with open(os.path.join(ROOT, "arduino", "arm_receiver", "arm_receiver.ino"), encoding="utf-8") as f:
-            cls.src = f.read()
-
-    def test_pose_frames_feed_the_same_follower_as_angle_frames(self):
-        self.assertIn("line[0] == '@' || line[0] == '#'", self.src)
-        self.assertIn("line[0] == '@' ? parsePosLine(line) : parsePoseLine(line)", self.src)
-        self.assertRegex(self.src, r"posGoalUs\[jointMap\[j\]\] = constrain\(mirrorUsOf\(d\[j\]\), mirrorUsAt0, mirrorUsAt180\);")   # pulse clamp and joint map: unchanged
-
-    def test_a_pose_it_cannot_use_is_refused_and_the_arm_keeps_its_goal(self):
-        self.assertIn("pose out of range, refused", self.src)
-        self.assertIn("no calibration yet (send !cal), pose refused", self.src)
-        self.assertIn("outside the arm's reach or limits, refused", self.src)
-        self.assertIn("if (!mirrorIk.known) return why(", self.src)
-
-    def test_a_new_calibration_cannot_move_a_following_arm(self):
-        self.assertIn("if (posMode && serialActive()) {", self.src)
-        self.assertIn("!cal refused: the arm is following the hub", self.src)
-
-    def test_the_board_announces_that_it_can_do_this(self):
-        self.assertIn("mirror ik: supported, calibration %s", self.src)
-        self.assertIsNotNone(serial_link.IK_RE.search("mirror ik: supported, calibration set (the board runs Sam's inverse kinematics)"))
 
 
 if __name__ == "__main__":

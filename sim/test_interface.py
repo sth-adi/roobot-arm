@@ -440,3 +440,75 @@ class MultiStepTest(unittest.TestCase):
         import assistant as A
         self.assertEqual(A.keyword_decide("get key 1")["action"], "fetch_key")
         self.assertEqual(A.keyword_decide("fetch 1 then 2 then 3 then 1 then 2")["action"], "ask")
+
+
+class UncertainFaultTest(unittest.TestCase):
+    """After a failure that may have left the arm somewhere unknown, nothing moves until a person presses Recover or It's at home."""
+
+    def setUp(self):
+        import lowlevel as LL
+        self.LL = LL
+
+    def test_classification(self):
+        LL = self.LL
+        self.assertFalse(LL.classify_exe_failure(1, "Cannot open COM3").uncertain)
+        self.assertEqual(LL.classify_exe_failure(1, "Cannot open COM3").code, "PORT_UNAVAILABLE")
+        self.assertFalse(LL.classify_exe_failure(1, "Invalid instructions: unreachable").uncertain)
+        e = LL.classify_exe_failure(1, "Timed out waiting for Arduino")
+        self.assertTrue(e.uncertain)
+        self.assertEqual(e.code, "LINK_FAULT")
+        self.assertTrue(LL.classify_exe_failure(3, "something odd").uncertain)
+
+    def test_blocks_then_recovers(self):
+        import jobs as J
+        import virtual as V
+        LL = self.LL
+        store = V.demo_store()
+        arm = V.VirtualArm()
+        real_run = arm.run
+        state = {"fail": True}
+
+        def run(steps, job="", on_step=None):
+            if state["fail"]:
+                state["fail"] = False
+                raise LL.BackendError("LINK_FAULT", "The board stopped answering", "", "", uncertain=True)
+            return real_run(steps, job, on_step)
+        arm.run = run
+        r = J.JobRunner(store, arm, arm.get_pose, max_retries=2)
+        r.start({"action": "go_home"})
+        r.wait()
+        self.assertEqual(r.last["status"], "failed")
+        self.assertTrue(r.uncertain)
+        with self.assertRaises(J.JobError) as cm:
+            r.start({"action": "go_home"})
+        self.assertEqual(cm.exception.code, "NEEDS_CHECK")
+        r.start({"action": "go_home"}, recovery=True)
+        r.wait()
+        self.assertEqual(r.last["status"], "done")
+        self.assertFalse(r.uncertain)
+        r.start({"action": "go_home"})
+        r.wait()
+
+    def test_frontdoor_flag_buttons_and_led(self):
+        import interface as I
+        import virtual as V
+        LL = self.LL
+        arm = V.VirtualArm()
+        f = I.Frontdoor(V.demo_store(), arm, arm.get_pose)
+        real = arm.run
+
+        def bad(steps, job="", on_step=None):
+            arm.run = real
+            raise LL.BackendError("LINK_FAULT", "lost", "", "", uncertain=True)
+        arm.run = bad
+        f.runner.start({"action": "go_home"})
+        f.runner.wait()
+        self.assertTrue(f.state()["needs_check"])
+        self.assertEqual(I.led_signal(f.job(), f.needs_check)["lamps"]["error"], True)
+        self.assertEqual(f.request({"v": 1, "id": "a", "action": "go_home"})["kind"], "error")
+        self.assertTrue(f.teach({"action": "at_home"})["ok"])
+        self.assertFalse(f.state()["needs_check"])
+        f.runner.uncertain = True
+        self.assertTrue(f.teach({"action": "recover"})["ok"])
+        f.runner.wait()
+        self.assertFalse(f.state()["needs_check"])

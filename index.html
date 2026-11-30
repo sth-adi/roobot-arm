@@ -176,6 +176,13 @@
         </div>
 
         <p id="job" role="status" aria-live="polite">No job yet.</p>
+        <div id="checkBanner" hidden style="border:2px solid #dc2626;border-radius:8px;padding:10px;margin:8px 0">
+            <strong>Check the arm.</strong> A move failed or was stopped part way, so the computer does not know where the arm is. Nothing will move until you choose:
+            <div style="margin-top:8px">
+                <button type="button" onclick="armCheck('recover')">Recover (lift and go home)</button>
+                <button type="button" onclick="armCheck('at_home')">It's at home</button>
+            </div>
+        </div>
     </section>
 
     <section class="panel normal-only" id="KeyRequestPanel">
@@ -412,7 +419,11 @@
         try {
             const response = await fetch("/arm/state");
             reachable = response.status !== 503;
-            if (response.ok) { keys = (await response.json()).keys || {}; }
+            if (response.ok) {
+                const st = await response.json();
+                keys = st.keys || {};
+                document.getElementById("checkBanner").hidden = !st.needs_check;
+            }
         } catch (error) {
             reachable = false;
         }
@@ -422,6 +433,17 @@
         const emptyLabel = reachable ? "None available" : "Front door offline";
         fillKeyDropdown(document.getElementById("KeySelect"), numbers.filter(k => keys[k] === "box"), emptyLabel);
         fillKeyDropdown(document.getElementById("KeyReturn"), numbers.filter(k => keys[k] !== "box"), emptyLabel);
+    }
+
+    async function armCheck(act) {
+        try {
+            const r = await fetch("/arm/teach", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: act }) });
+            const d = await r.json();
+            if (!d.ok) { document.getElementById("job").textContent = d.message; }
+        } catch (error) {
+            document.getElementById("job").textContent = "Could not reach the arm's front door.";
+        }
+        refreshKeyDropdowns();
     }
 
     function stopArm() {

@@ -52,20 +52,25 @@ class JobRunner:
         self.on_status, self.max_retries = on_status, max_retries
         self.lock = threading.Lock()
         self.thread, self.job, self.last, self.history, self._stop = None, None, None, [], False
+        self.uncertain, self._recovering = False, False        # True after a failure that may have left the arm somewhere unknown: nothing moves until a person says so
 
     # ---- public ----
     def busy(self):
         return bool(self.thread and self.thread.is_alive())
 
-    def start(self, action):
+    def start(self, action, recovery=False):
         """Validate, then run in a thread. Returns the job id. Raises JobError (BUSY, NOT_A_JOB) or C.ContractError."""
         action = C.validate_action(action)
         if action["action"] not in JOB_ACTIONS:
             raise JobError("NOT_A_JOB", "%s is not something the arm runs as a job" % action["action"])
         with self.lock:
+            if self.uncertain and not recovery:
+                raise JobError("NEEDS_CHECK", "The arm may not be where the computer thinks", "A move failed part way, so its real position is unknown.",
+                               "Look at the arm. Press Recover to lift and go home, or It's at home if you have already put it there.")
             if self.busy():
                 raise JobError("BUSY", "The arm is already busy with a job", "", "Wait for it to finish, or stop it first.")
             self.job, self._stop, self.history = uuid.uuid4().hex[:8], False, []
+            self._recovering = bool(recovery)
             self.thread = threading.Thread(target=self._run, args=(self.job, action), daemon=True)
             job = self.job
         self._emit(job, "queued", message=self._describe(action))
@@ -156,13 +161,21 @@ class JobRunner:
         while True:
             try:
                 self.sender.run(steps[state["done"]:], job, reached(state["done"]))
+                if self._recovering:
+                    self.uncertain = False
                 self._emit(job, "done", n, n, "Done")
                 return
             except LL.BackendError as e:
+                if getattr(e, "uncertain", False):
+                    self.uncertain = True
                 if self._stop or e.code == "STOPPED":
-                    self._emit(job, "stopped", state["done"], n, "Stopped")
+                    self._emit(job, "stopped", state["done"], n, "Stopped" + (" part way - check the arm" if self.uncertain else ""))
                     return
                 err = {"code": e.code, "title": e.title, "detail": e.detail, "hint": getattr(e, "hint", "")}
+                if self.uncertain:                                # no AI, no retry: the real position is unknown
+                    msg = e.title + ". The arm may have stopped part way, so nothing will move until you check it."
+                    self._emit(job, "failed", state["done"], n, msg, err)
+                    return
                 if e.code not in SOFT:
                     self._emit(job, "failed", state["done"], n, e.title, err)
                     return

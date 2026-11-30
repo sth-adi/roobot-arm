@@ -35,3 +35,10 @@ while True:
 ```
 
 Setup on the laptop: the Pi must be on the same network, and Windows Firewall must allow inbound TCP 8000.
+
+
+## When the arm needs a person to check it
+
+If a move fails or is stopped part way, the arm's real position is unknown (the board gives no position feedback). The computer then refuses to move
+the arm until someone presses **Recover** (lift and go home) or **It's at home** on the page. While that is waiting, `/arm/led` reports
+`"led": "attention"`, the **error** lamp is on, and `"needs_check": true`.

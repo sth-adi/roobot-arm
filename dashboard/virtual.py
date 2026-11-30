@@ -38,6 +38,9 @@ class VirtualArm:
             if on_step:
                 on_step(i, s)
 
+    def set_pose(self, pose):
+        self.pose = {k: float(pose[k]) for k in ("x", "y", "z", "angle")}
+
     def stop(self):
         self.stopped = True
 

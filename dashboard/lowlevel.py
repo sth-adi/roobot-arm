@@ -41,12 +41,42 @@ except ImportError:                                    # imported as dashboard.l
 class BackendError(Exception):
     """Same fields as the hub's structured errors. The name predates mirror mode (it used to mean "Sam's HTTP backend said no"); now it is just
     "the low-level side (whatever it is) said no", raised by every sender."""
-    def __init__(self, code, title, detail="", hint=""):
+    def __init__(self, code, title, detail="", hint="", uncertain=False):
         super().__init__(title)
-        self.code, self.title, self.detail, self.hint = code, title, detail, hint
+        self.code, self.title, self.detail, self.hint, self.uncertain = code, title, detail, hint, uncertain
 
     def as_dict(self):
         return {"code": self.code, "title": self.title, "detail": self.detail, "hint": self.hint}
+
+
+# What Sam's exe prints when it gives up, by whether the arm can have moved. Before the first packet goes out nothing has moved ("refused" and
+# "cannot open the port"); anything later (a lost answer, a board error, a dropped cable) leaves the arm somewhere unknown, because there is no
+# position feedback to read.
+NOTHING_MOVED = (
+    ("PORT_UNAVAILABLE", "Cannot open", "Could not open the serial port", "Check the cable, the port name, and that nothing else (the GUI, a serial monitor) is using it."),
+    ("REFUSED", "Invalid instructions", "Sam's exe refused the move", "The move is outside the arm's limits or cannot be reached. Nothing was sent."),
+    ("REFUSED", "Invalid JSON", "Sam's exe could not read the move", "Nothing was sent."),
+    ("REFUSED", "Failed to read", "Sam's exe could not read the move", "Nothing was sent."),
+)
+MAY_HAVE_MOVED = (
+    ("LINK_FAULT", "Timed out", "The board stopped answering", "Check the cable and the board's power."),
+    ("LINK_FAULT", "Serial connection lost", "The cable to the board dropped out", "Check the cable and the board's power."),
+    ("LINK_FAULT", "Serial read failed", "The cable to the board dropped out", "Check the cable and the board's power."),
+    ("LINK_FAULT", "Serial write failed", "The cable to the board dropped out", "Check the cable and the board's power."),
+    ("LINK_FAULT", "Invalid Arduino response", "The board sent something unreadable", "Check the cable and the baud rate."),
+    ("BOARD_FAULT", "Arduino reported errors", "The board reported a fault", "Look at the board; the arm may have stopped part way."),
+)
+
+
+def classify_exe_failure(code, out):
+    text = (out or "").strip()
+    low = text.lower()
+    detail = "exit code %s: %s" % (code, text[-300:])
+    for table, uncertain in ((NOTHING_MOVED, False), (MAY_HAVE_MOVED, True)):
+        for c, needle, title, hint in table:
+            if needle.lower() in low:
+                return BackendError(c, title, detail, hint, uncertain=uncertain)
+    return BackendError("EXE_FAILED", "Sam's exe reported an error", detail, "Check the port, the baud rate and that nothing else is using the port.", uncertain=True)
 
 
 def _urllib_http(base, timeout, extra_headers=None):
@@ -190,6 +220,11 @@ class ExeSender:
         return math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])) < 1e-6 and abs(a["angle"] - b["angle"]) < 1e-6
 
     # ---- run / stop ----
+    def set_pose(self, pose):
+        """The person says where the arm really is (e.g. at home): the virtual twin, where the start pose comes from, is moved there."""
+        if self.twin and hasattr(self.twin, "set_pose"):
+            self.twin.set_pose(pose)
+
     def stop(self):
         self._stop = True
         with self._lock:
@@ -253,11 +288,11 @@ class ExeSender:
             except OSError:
                 pass
         if self._stop:
-            raise BackendError("STOPPED", "Stopped", "", "")
+            raise BackendError("STOPPED", "Stopped", "The exe was running when stop was pressed.", "", uncertain=True)
         if code is None:
-            raise BackendError("NOT_REACHED", "Sam's exe did not finish in time", "No answer within %.0f s." % self.step_timeout, "Check the arm and the cable.")
+            raise BackendError("NOT_REACHED", "Sam's exe did not finish in time", "No answer within %.0f s." % self.step_timeout, "Check the arm and the cable.", uncertain=True)
         if code != 0:
-            raise BackendError("EXE_FAILED", "Sam's exe reported an error", ("exit code %s: %s" % (code, (out or "").strip()[-300:])), "Check the port, the baud rate and that nothing else is using the port.")
+            raise classify_exe_failure(code, out)
 
     def _run_process(self, argv, timeout_s, stopped, stdin_text=None):
         with self._lock:

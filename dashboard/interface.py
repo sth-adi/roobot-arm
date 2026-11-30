@@ -81,6 +81,26 @@ class Frontdoor:
     def state(self):
         return self._state()
 
+    @property
+    def needs_check(self):
+        return bool(self.runner.uncertain)
+
+    def recover(self):
+        """A person pressed Recover: go home by the normal safe route (up to travel height, across, down) from the last pose the computer knows.
+        It is the only motion allowed while needs_check is set, and it clears the flag when it finishes cleanly."""
+        job = self.runner.start({"action": "go_home"}, recovery=True)
+        self.current = {"job": job, "action": {"action": "go_home"}}
+        return job
+
+    def at_home(self):
+        """A person says they have put the arm at home by hand: the computer's idea of the pose is reset to home and the flag cleared."""
+        h = self.store.home()
+        setter = getattr(self.runner.sender, "set_pose", None)
+        if not setter:
+            raise J.JobError("CANNOT_RESET", "This arm cannot be told where it is", "", "Use Recover instead.")
+        setter({"x": h[0], "y": h[1], "z": h[2], "angle": 0.0})
+        self.runner.uncertain = False
+
     # ---- decisions ----
     def _state(self):
         pose = None
@@ -92,7 +112,7 @@ class Frontdoor:
         at_home = bool(pose) and abs(pose["x"] - home[0]) < 5 and abs(pose["y"] - home[1]) < 5 and abs(pose["z"] - home[2]) < 5
         keys = self.store.get_keys()
         return {"busy": self.runner.busy(), "at_home": at_home, "holding": any(v == "unknown" for v in keys.values()) and self.runner.busy(),
-                "keys": keys, "directory": self.store.get_directory(), "last_move": self.last_move, "ready": not self.store.missing(), "pose": pose}
+                "keys": keys, "needs_check": self.needs_check, "directory": self.store.get_directory(), "last_move": self.last_move, "ready": not self.store.missing(), "pose": pose}
 
     def _clean_pending(self):
         if self.pending and self.clock() > self.pending["expires"]:
@@ -263,6 +283,13 @@ class Frontdoor:
         if act in ("save", "home", "constant", "key", "label") and self.runner.busy():
             return fail("BUSY", "The arm is busy", "", "Wait for the job to finish, or stop it, before changing what is saved.")
         try:
+            if act in ("recover", "at_home"):
+                if self.runner.busy():
+                    return fail("BUSY", "The arm is busy", "", "Stop it first.")
+                if act == "recover":
+                    return {"ok": True, "job": self.recover(), "message": "Going home from the last known position."}
+                self.at_home()
+                return {"ok": True, "message": "Noted: the arm is at home. Moves are allowed again."}
             if act == "list":
                 return self.boxes()
             if act == "where":
@@ -310,9 +337,11 @@ class Frontdoor:
             return fail(e.code, e.title, e.detail, e.hint)
         except R.RouteError as e:
             return fail(e.code, e.title, e.detail, e.hint)
+        except J.JobError as e:
+            return fail(e.code, e.title, e.detail, e.hint)
         except C.ContractError as e:
             return fail("BAD_REQUEST", str(e))
-        return fail("BAD_REQUEST", "action must be one of where, save, home, constant, key, label, preview, list")
+        return fail("BAD_REQUEST", "action must be one of recover, at_home, where, save, home, constant, key, label, preview, list")
 
     def describe(self):
         st = self._state()
@@ -348,14 +377,14 @@ class Frontdoor:
             threading.Thread(target=self._advance, args=(p["job"],), daemon=True).start()
 
 
-def led_signal(job):
+def led_signal(job, needs_check=False):
     """What a light panel needs, from the latest job (None before the first one): the contract's "led" word plus the three lamps
     (ready / working / error) Theo's Raspberry Pi drives. done, stopped and "nothing yet" are READY; waiting and moving are WORKING;
     error and attention (a person is needed) are ERROR. A client that cannot reach this at all should show ERROR itself."""
-    led = job["led"] if job else "idle"
+    led = "attention" if needs_check else (job["led"] if job else "idle")
     lamps = {"ready": led in ("idle", "done", "stopped"), "working": led in ("waiting", "moving"), "error": led in ("error", "attention")}
     return {"led": led, "lamps": lamps, "status": job["status"] if job else "idle", "step": job["step"] if job else 0,
-            "of": job["of"] if job else 0, "message": job["message"] if job else ""}
+            "of": job["of"] if job else 0, "message": job["message"] if job else "", "needs_check": bool(needs_check)}
 
 
 def handle_http(front, method, path, body=b""):
@@ -377,7 +406,7 @@ def handle_http(front, method, path, body=b""):
         j = front.job()
         return (200, j) if j else (404, {"error": "no job yet"})
     if (method, route) == ("GET", "/led"):
-        return 200, led_signal(front.job())
+        return 200, led_signal(front.job(), getattr(front, "needs_check", False))
     if (method, route) == ("GET", "/state"):
         return 200, front.state()
     if (method, route) == ("GET", "/boxes"):

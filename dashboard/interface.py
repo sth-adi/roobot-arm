@@ -14,6 +14,7 @@ The HTTP shapes are in handle_http(); every shape is the PLACEHOLDER contract (c
 """
 import json
 import secrets
+import threading
 import time
 import urllib.parse
 
@@ -44,6 +45,8 @@ class Frontdoor:
         self.runner = J.JobRunner(store, sender, get_pose, recover=recover, on_status=self._status, max_retries=max_retries, limits=limits)
         self.pending = None                            # {"token", "action", "heard", "expires"}
         self.current = None                            # {"job", "action"}
+        self.queue = []                                # the rest of a multi-part request: validated actions, run one at a time after the current job
+        self._qlock = threading.Lock()
         self.last_move = None
 
     # ---- the page's requests ----
@@ -119,12 +122,15 @@ class Frontdoor:
         kind = a["action"]
         if kind == "stop":                                                     # never delayed, never confirmed
             self.pending = None
+            self.queue = []                                                    # the rest of a multi-part request goes too
             self.runner.stop()
             return C.reply(rid, "stopped", "Stopping. The arm will hold where it is.", action=a, by=by, heard=heard)
         if kind == "ask":
             return C.reply(rid, "question", a["question"], action=a, by=by, heard=heard)
         if kind == "status":
             return C.reply(rid, "answer", self.describe(), action=a, by=by, heard=heard)
+        if kind == "plan":
+            return self._plan(rid, a, by, heard, confirm)
         if self.runner.busy():
             return C.reply(rid, "error", "The arm is busy. Wait for it to finish, or say stop.", action=a, by=by, heard=heard,
                            error={"code": "BUSY", "title": "The arm is busy", "detail": "", "hint": "Wait, or stop the current job."})
@@ -154,6 +160,76 @@ class Frontdoor:
         if kind == "move_by":
             self.last_move = {k: a[k] for k in ("dx", "dy", "dz")}
         return C.reply(rid, "started", "%s: started." % self._describe(a), action=a, job=job, by=by, heard=heard)
+
+    # ---- a request made of several parts ("fetch 1 and 3, then put 2 back") ----
+    def _check_plan(self, steps):
+        """None when the steps make sense one after the other from where the keys are now, else a sentence saying which step does not. Nothing runs
+        from a plan that fails here, and the same checks (taught boxes, tray) the single request does are made for every key first."""
+        where = self.store.get_keys()
+        for i, st in enumerate(steps, 1):
+            if st["action"] == "go_home":
+                continue
+            k = str(st["key"])
+            if st["action"] == "fetch_key" and where.get(k) == "tray":
+                return "Step %d: key %s would already be on the tray by then." % (i, k)
+            if st["action"] == "return_key" and where.get(k) == "box":
+                return "Step %d: key %s would already be in its box by then." % (i, k)
+            if where.get(k) == "unknown":
+                return "Step %d: I am not sure where key %s is. Check it and update it in Training mode first." % (i, k)
+            where[k] = "tray" if st["action"] == "fetch_key" else "box"
+            try:
+                self.store.box(k)
+                self.store.tray()
+            except B.StoreError as e:
+                return "Step %d: %s. %s" % (i, e.title, e.hint)
+        return None
+
+    def _plan(self, rid, a, by, heard, confirm):
+        steps = a["steps"]
+        if self.runner.busy():
+            return C.reply(rid, "error", "The arm is busy. Wait for it to finish, or say stop.", action=a, by=by, heard=heard,
+                           error={"code": "BUSY", "title": "The arm is busy", "detail": "", "hint": "Wait, or stop the current job."})
+        problem = self._check_plan(steps)
+        if problem:
+            return C.reply(rid, "error", "I did not start any of it. " + problem, action=a, by=by, heard=heard,
+                           error={"code": "BAD_PLAN", "title": problem, "detail": "", "hint": "Nothing moved."})
+        listing = "; ".join("%d. %s" % (i, self._describe(st)) for i, st in enumerate(steps, 1))
+        if confirm:
+            tok = secrets.token_hex(3)
+            self.pending = {"token": tok, "action": a, "by": by, "heard": heard, "expires": self.clock() + CONFIRM_TTL_S}
+            return C.reply(rid, "confirm", "%d steps, one after the other: %s. Say yes to go ahead, or no to cancel." % (len(steps), listing),
+                           action=a, by=by, token=tok, heard=heard)
+        first = steps[0]
+        try:
+            job = self.runner.start(first)
+        except (J.JobError, C.ContractError) as e:
+            return C.reply(rid, "error", e.args[0], action=a, by=by, heard=heard,
+                           error={"code": getattr(e, "code", "BAD_REQUEST"), "title": e.args[0], "detail": getattr(e, "detail", ""), "hint": getattr(e, "hint", "")})
+        self.current = {"job": job, "action": first}
+        self.queue = list(steps[1:])
+        return C.reply(rid, "started", "Step 1 of %d: %s. %d more will follow." % (len(steps), self._describe(first), len(steps) - 1), action=a, job=job, by=by, heard=heard)
+
+    def _advance(self, finished_job):
+        """Called when a job ends: the next queued step starts only after a clean finish; any fault or stop drops the rest, so the arm is never
+        sent on from a place the plan did not expect."""
+        t = self.runner.thread
+        if t is not None:
+            t.join(10)
+        with self._qlock:
+            if not self.queue:
+                return
+            last = self.runner.last or {}
+            if last.get("status") != "done" or last.get("job") != finished_job:
+                dropped, self.queue = len(self.queue), []
+                self.runner._emit(finished_job, last.get("status") or "failed", last.get("step"), last.get("of"),
+                                  "%s The remaining %d step(s) of the request were cancelled." % (last.get("message") or "", dropped), last.get("error"))
+                return
+            nxt = self.queue.pop(0)
+        try:
+            job = self.runner.start(nxt)
+            self.current = {"job": job, "action": nxt}
+        except (J.JobError, C.ContractError):
+            self.queue = []
 
     # ---- setting up: what the stored coordinates are, and how they get there ----
     def boxes(self):
@@ -268,6 +344,8 @@ class Frontdoor:
                 self.on_status_cb(p)
             except Exception:
                 pass
+        if self.queue and cur and p["job"] == cur["job"] and p["status"] in ("done", "failed", "stopped"):
+            threading.Thread(target=self._advance, args=(p["job"],), daemon=True).start()
 
 
 def led_signal(job):

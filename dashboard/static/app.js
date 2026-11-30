@@ -656,6 +656,7 @@ function mountChat(root) {
       const sg = (n) => (n >= 0 ? "+" : "") + Math.round(n);
       const pick = m.sequence ? `Running <b class="mono">${esc(m.sequence)}</b>${m.reverse ? " <b>reversed</b>" : ""}`
         : m.action === "go_home" ? "Go home"
+        : m.action === "plan" ? `Plan, ${(m.steps || []).length} steps: ${(m.steps || []).map((x) => x.action === "go_home" ? "go home" : (x.action === "fetch_key" ? "fetch" : "return") + " key " + x.key).join(", then ")}`
         : m.action === "stop" ? "Stop"
         : m.action === "status" ? "Status (no motion)"
         : m.action === "magnet" ? `Magnet <b>${m.on === false ? "off" : m.on ? "on" : "?"}</b>`

@@ -42,7 +42,7 @@ def find_key(request, directory):
     if not directory:
         return None
     req = {w for w in re.findall(r"[a-z0-9]+", request.lower()) if w not in FILLER and len(w) > 1}
-    best, scores = {}, {}
+    scores = {}
     for k, entry in directory.items():
         words = set()
         for f in ("car", "colour", "reg", "customer"):
@@ -57,8 +57,46 @@ def find_key(request, directory):
     return int(winners[0]) if top > 0 and len(winners) == 1 else None
 
 
+SPLIT = re.compile(r"\s*(?:,|;|\band then\b|\bthen\b|\bafter that\b|\bafterwards\b|\band\b|\balso\b)\s*", re.I)
+
+
+def split_request(request, directory=None):
+    """A request of several parts ("fetch 1 and 3, then put 2 back") as a list of fetch / return / home actions, or None when it is one thing.
+    A part with a key but no verb ("... and 3") takes the verb before it. Every part must be understood, else the whole request is NOT split:
+    guessing half of a multi-part request is worse than asking."""
+    pieces = [p for p in SPLIT.split(request) if p and p.strip()]
+    if len(pieces) < 2:
+        return None
+    steps, verb = [], None
+    for piece in pieces:
+        w = set(re.findall(r"[a-z]+", piece.lower()))
+        named = _key_in(piece) or find_key(piece, directory)
+        if w & RETURN and not w & FETCH:
+            verb = "return_key"
+        elif w & FETCH and not w & RETURN:
+            verb = "fetch_key"
+        elif w & {"home"} and not named:
+            steps.append({"action": "go_home"})
+            continue
+        elif not named:
+            return None
+        if verb is None or not named:
+            return None
+        steps.append({"action": verb, "key": named})
+    steps = [st for st in steps]
+    if len(steps) < 2 or len(steps) > C.PLAN_MAX_STEPS:
+        return None
+    try:
+        return C.validate_action({"action": "plan", "steps": steps})
+    except C.ContractError:
+        return None
+
+
 def keyword_decide(request, last_move=None, directory=None):
     """The decision by words alone. Always returns a valid action (ask when it is not sure)."""
+    multi = split_request(request, directory)
+    if multi:
+        return dict(multi, by="keywords", reason="several steps")
     quick = keyword_action(request, last_move)
     if quick:
         a = {"action": {"home": "go_home"}.get(quick["action"], quick["action"]), **{k: v for k, v in quick.items() if k != "action"}}
@@ -156,6 +194,8 @@ def _groq(request, state, key, model, timeout=15):
     system = ("You decide what a key-fetching robot arm should do. " + AG.SCOPE + " You only choose; you never write coordinates, angles or paths. "
               'Answer ONLY with JSON: {"action": <"fetch_key" | "return_key" | "go_home" | "stop" | "magnet" | "status" | "move_by" | "ask">, '
               '"key": <1, 2 or 3 for fetch_key/return_key>, "on": <true/false for magnet>, "dx": <mm>, "dy": <mm>, "dz": <mm>, "question": <for ask>, "reason": <short>}. '
+              "If the person clearly asks for TWO OR MORE things in one request, answer {\"action\": \"plan\", \"steps\": [<2 to 4 steps, each {\"action\": \"fetch_key\"|\"return_key\"|\"go_home\", \"key\": 1-3}>]} "
+              "in the order they were asked; a plan is never used for one thing. "
               "fetch_key moves a key from its box to the tray; return_key moves it from the tray back to its box. If the person did not say which key, or the request is unclear, "
               "use ask with one short question. move_by is a small nudge (at most 100 mm total) and is NEVER used to fetch or return a key. status is a question, no motion. "
               "Key directory (which car, colour, registration and customer each key number belongs to; use it to turn a description such as a name or a car into the key number): "

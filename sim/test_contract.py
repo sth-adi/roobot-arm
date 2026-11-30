@@ -74,8 +74,12 @@ class Decide(unittest.TestCase):
         self.assertEqual(AS.decide("go home")["action"], "go_home")
         self.assertEqual(AS.decide("magnet off")["on"], False)
 
+    def test_two_keys_in_one_request_become_a_plan_that_is_confirmed_as_a_list(self):
+        d = AS.decide("get key 1 and 2")
+        self.assertEqual((d["action"], [(s["action"], s["key"]) for s in d["steps"]]), ("plan", [("fetch_key", 1), ("fetch_key", 2)]))
+
     def test_unclear_requests_get_a_question_not_a_guess(self):
-        for text in ("get me a key", "return it", "get key 1 and 2", "what is the weather", "fetch"):
+        for text in ("get me a key", "return it", "what is the weather", "fetch"):
             self.assertEqual(AS.decide(text)["action"], "ask", text)
 
     def test_stop_words_win_and_need_no_network(self):

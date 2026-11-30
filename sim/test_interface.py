@@ -373,3 +373,70 @@ class KeyDirectoryTest(unittest.TestCase):
         r = door.request({"v": 1, "id": "1", "text": "get the blue golf"})
         self.assertEqual(r["kind"], "confirm")
         self.assertIn("VW Golf", r["message"])
+
+
+class MultiStepTest(unittest.TestCase):
+    """One request made of several parts: confirmed once as a list, run one step at a time, and dropped whole at the first fault."""
+
+    def wait_idle(self, f, timeout=10):
+        import time
+        end = time.time() + timeout
+        while time.time() < end and (f.queue or f.runner.busy()):
+            time.sleep(0.05)
+        time.sleep(0.2)
+
+    def test_it_is_confirmed_once_as_a_list_then_run_in_order(self):
+        f, arm = door()
+        f.store.set_key(2, "tray")
+        r = f.request(said("fetch keys 1 and 3, then put 2 back"))
+        self.assertEqual(r["kind"], "confirm")
+        for part in ("1. Fetch key 1", "2. Fetch key 3", "3. Return key 2"):
+            self.assertIn(part, r["message"])
+        self.assertIsNone(f.runner.last)                                      # nothing moved yet
+        r = f.request(said("yes"))
+        self.assertEqual(r["kind"], "started")
+        self.wait_idle(f)
+        self.assertEqual(f.state()["keys"], {"1": "tray", "2": "box", "3": "tray"})
+        self.assertEqual([x for x in arm.ran if x.endswith("grab")], ["down to the key:grab"] * 3)                 # fetch 1, fetch 3, and the pick-up from the tray when returning 2
+
+    def test_a_fault_in_one_step_cancels_the_rest(self):
+        f, arm = door(arm=TJ.Arm(fail={"down to the key": ["EXE_FAILED", "EXE_FAILED", "EXE_FAILED"]}))
+        f.request(said("get key 1 and key 2"))
+        f.request(said("yes"))
+        self.wait_idle(f)
+        self.assertEqual(f.queue, [])
+        self.assertEqual(f.state()["keys"]["2"], "box")                      # step 2 never started
+        self.assertIn("cancelled", f.runner.last["message"])
+
+    def test_stop_drops_the_waiting_steps(self):
+        import threading
+        gate = threading.Event()
+        f, arm = door(arm=TJ.Arm(block=gate))
+        f.request(said("get key 1 and key 2"))
+        f.request(said("yes"))
+        f.request({"action": "stop"})
+        gate.set()
+        self.wait_idle(f)
+        self.assertEqual(f.queue, [])
+        self.assertEqual(f.state()["keys"]["2"], "box")
+
+    def test_a_plan_that_makes_no_sense_starts_nothing(self):
+        f, arm = door()
+        f.store.set_key(1, "tray")
+        r = f.request(said("fetch key 1 and key 2"))
+        self.assertEqual((r["kind"], r["error"]["code"]), ("error", "BAD_PLAN"))
+        self.assertIsNone(f.runner.last)
+
+    def test_the_ai_can_only_make_a_plan_of_fetch_return_home(self):
+        import contract as C2
+        C2.validate_action({"action": "plan", "steps": [{"action": "fetch_key", "key": 1}, {"action": "go_home"}]})
+        for bad in ([{"action": "fetch_key", "key": 1}], [{"action": "fetch_key", "key": 1}, {"action": "move_by", "dx": 5}],
+                    [{"action": "fetch_key", "key": 1}, {"action": "plan", "steps": []}], [{"action": "fetch_key", "key": 1}] * 5,
+                    [{"action": "fetch_key", "key": 1}, {"action": "fetch_key", "key": 7}]):
+            with self.assertRaises(C2.ContractError):
+                C2.validate_action({"action": "plan", "steps": bad})
+
+    def test_one_thing_is_not_split(self):
+        import assistant as A
+        self.assertEqual(A.keyword_decide("get key 1")["action"], "fetch_key")
+        self.assertEqual(A.keyword_decide("fetch 1 then 2 then 3 then 1 then 2")["action"], "ask")

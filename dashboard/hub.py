@@ -989,11 +989,12 @@ class Hub:
             self.chat_add("robot", r.get("message", ""), state="stopped" if kind == "stopped" else self.task.get("state", "idle"))
         if kind == "started":
             self.task = {"state": "working", "request": request, "log": [], "error": None, "warning": None}
-            threading.Thread(target=self._front_follow, args=(r.get("job"),), daemon=True).start()
+            threading.Thread(target=self._front_follow, args=(r.get("job"), (r.get("action") or {}).get("action") == "plan"), daemon=True).start()
         return True
 
-    def _front_follow(self, job):
-        """Watch one job and put its news in the chat: retries and recovery as they happen, then the final result."""
+    def _front_follow(self, job, plan=False):
+        """Watch one job and put its news in the chat: retries and recovery as they happen, then the final result. For a multi-part request
+        (plan) a finished step is followed by the next step's job, and only the last one says Done."""
         seen, end = None, time.time() + 900
         while time.time() < end:
             got = self._front("/arm/job")
@@ -1009,6 +1010,18 @@ class Hub:
                         self.task = {"state": "failed", "request": "", "log": [], "error": e, "warning": None}
                         self.chat_add("error", msg or "The job failed", detail=(e or {}).get("detail"), hint=(e or {}).get("hint"), code=(e or {}).get("code"), state="failed")
                     else:
+                        if plan and j["status"] == "done":
+                            nxt = None
+                            for _ in range(20):                          # the next step starts a moment after this one ends
+                                g = self._front("/arm/job")
+                                if g and g[0] == 200 and g[1].get("job") != job:
+                                    nxt = g[1].get("job")
+                                    break
+                                time.sleep(0.25)
+                            if nxt:
+                                self.chat_add("robot", "Step done. Next: %s" % (g[1].get("message") or ""), state="working")
+                                job, seen = nxt, None
+                                continue
                         self.task = {"state": "done" if j["status"] == "done" else "stopped", "request": "", "log": [], "error": None, "warning": None}
                         self.chat_add("robot", "Done." if j["status"] == "done" else "Stopped.", state=self.task["state"])
                     return

@@ -21,7 +21,9 @@ STATUSES = ("queued", "running", "done", "failed", "stopped")
 KEYS = (1, 2, 3)
 MOVE_MAX_MM = 100.0                        # same limit as dashboard/preflight.py: per command, total distance
 MAX_TEXT = 500
-MENU = ("fetch_key", "return_key", "go_home", "stop", "magnet", "status", "move_by", "ask")
+MENU = ("fetch_key", "return_key", "go_home", "stop", "magnet", "status", "move_by", "ask", "plan")
+PLAN_MAX_STEPS = 4
+PLAN_ACTIONS = ("fetch_key", "return_key", "go_home")      # the only things a multi-part request may be made of
 # The SECOND menu: what the AI may pick when a step fails (see jobs.py). Code does the maths for each one; the AI never writes a coordinate.
 RECOVERY_MENU = ("retry_step", "lift_to_safe_height", "go_home", "release_magnet", "ask_person", "stop")
 # PLACEHOLDER hint for the LEDs (Sam's side): which state to show. Nobody has said whether the LEDs follow our status or the arm's own state.
@@ -71,6 +73,16 @@ def validate_action(a):
         if math.sqrt(sum(v * v for v in d)) > MOVE_MAX_MM:
             raise ContractError("a nudge is at most %d mm in total" % MOVE_MAX_MM)
         out.update(dx=d[0], dy=d[1], dz=d[2])
+    elif act == "plan":
+        steps = a.get("steps")
+        if not isinstance(steps, list) or not 2 <= len(steps) <= PLAN_MAX_STEPS:
+            raise ContractError("a plan has 2 to %d steps" % PLAN_MAX_STEPS)
+        clean = []
+        for st in steps:
+            if not isinstance(st, dict) or st.get("action") not in PLAN_ACTIONS:
+                raise ContractError("a plan step must be one of %s" % (PLAN_ACTIONS,))
+            clean.append(validate_action(st))
+        out["steps"] = clean
     elif act == "ask":
         q = a.get("question")
         out["question"] = q.strip()[:200] if isinstance(q, str) and q.strip() else "Which key do you mean: 1, 2 or 3?"

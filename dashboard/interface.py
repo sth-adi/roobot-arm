@@ -89,7 +89,7 @@ class Frontdoor:
         at_home = bool(pose) and abs(pose["x"] - home[0]) < 5 and abs(pose["y"] - home[1]) < 5 and abs(pose["z"] - home[2]) < 5
         keys = self.store.get_keys()
         return {"busy": self.runner.busy(), "at_home": at_home, "holding": any(v == "unknown" for v in keys.values()) and self.runner.busy(),
-                "keys": keys, "last_move": self.last_move, "ready": not self.store.missing(), "pose": pose}
+                "keys": keys, "directory": self.store.get_directory(), "last_move": self.last_move, "ready": not self.store.missing(), "pose": pose}
 
     def _clean_pending(self):
         if self.pending and self.clock() > self.pending["expires"]:
@@ -107,7 +107,13 @@ class Frontdoor:
         return self._dispatch(rid, p["action"], p["by"], p["heard"], confirm=False)
 
     def _describe(self, a):
-        return {"fetch_key": "Fetch key %s", "return_key": "Return key %s"}.get(a["action"], "").replace("%s", str(a.get("key", ""))) or J.JobRunner._describe(a)
+        text = {"fetch_key": "Fetch key %s", "return_key": "Return key %s"}.get(a["action"], "").replace("%s", str(a.get("key", ""))) or J.JobRunner._describe(a)
+        if a["action"] in ("fetch_key", "return_key"):                       # say which car that is, so a wrong guess is caught at the confirmation
+            e = self.store.get_directory().get(str(a.get("key")), {})
+            label = " ".join(x for x in (e.get("colour"), e.get("car")) if x) + (", " + e["reg"] if e.get("reg") else "") + (" (" + e["customer"] + ")" if e.get("customer") else "")
+            if label.strip():
+                text += " - " + label.strip()
+        return text
 
     def _dispatch(self, rid, a, by, heard, confirm):
         kind = a["action"]
@@ -154,7 +160,7 @@ class Frontdoor:
         """Everything saved about the workspace, and what is still missing."""
         st = self.store
         return {"ok": True, "boxes": {k: v for k, v in st.data["boxes"].items()}, "tray": st.data["tray"], "home": st.home(), "constants": st.constants(),
-                "keys": st.get_keys(), "missing": st.missing(), "ready": not st.missing(), "pose": self._pose()}
+                "keys": st.get_keys(), "directory": st.get_directory(), "missing": st.missing(), "ready": not st.missing(), "pose": self._pose()}
 
     def _pose(self):
         try:
@@ -178,7 +184,7 @@ class Frontdoor:
         if not isinstance(d, dict):
             return fail("BAD_REQUEST", "The request must be a JSON object")
         act = d.get("action")
-        if act in ("save", "home", "constant", "key") and self.runner.busy():
+        if act in ("save", "home", "constant", "key", "label") and self.runner.busy():
             return fail("BUSY", "The arm is busy", "", "Wait for the job to finish, or stop it, before changing what is saved.")
         try:
             if act == "list":
@@ -215,6 +221,10 @@ class Frontdoor:
             if act == "constant":
                 self.store.set_constant(d.get("name"), d.get("value"))
                 return {"ok": True, "constants": self.store.constants(), "message": "%s saved." % d.get("name")}
+            if act == "label":
+                which = str(C.validate_action({"action": "fetch_key", "key": d.get("which")})["key"])
+                self.store.set_label(which, **{f: d[f] for f in B.DIRECTORY_FIELDS if f in d})
+                return {"ok": True, "directory": self.store.get_directory(), "message": "Label for key %s saved." % which}
             if act == "key":
                 which = str(C.validate_action({"action": "fetch_key", "key": d.get("which")})["key"])
                 where = d.get("where")
@@ -226,7 +236,7 @@ class Frontdoor:
             return fail(e.code, e.title, e.detail, e.hint)
         except C.ContractError as e:
             return fail("BAD_REQUEST", str(e))
-        return fail("BAD_REQUEST", "action must be one of where, save, home, constant, key, preview, list")
+        return fail("BAD_REQUEST", "action must be one of where, save, home, constant, key, label, preview, list")
 
     def describe(self):
         st = self._state()

@@ -329,3 +329,47 @@ class LedSignalTest(unittest.TestCase):
         code, out = I.handle_http(F(), "GET", "/led")
         self.assertEqual(code, 200)
         self.assertEqual(out["led"], "idle")
+
+
+class KeyDirectoryTest(unittest.TestCase):
+    """The AI (or the keyword fallback) can find a key from a car, colour, registration or customer; code only ever gets 1-3."""
+
+    def setUp(self):
+        import boxes as B
+        self.d = {k: dict(v) for k, v in B.DEFAULT_DIRECTORY.items()}
+
+    def test_a_description_picks_the_key_it_names(self):
+        import assistant as A
+        for text, key in [("get me Mr Smith's car", 1), ("the blue golf please", 2), ("bring the key for FG34 HIJ", 2), ("fg34hij", 2), ("key for Patel", 3)]:
+            r = A.keyword_decide(text, None, self.d)
+            self.assertEqual((r["action"], r["key"]), ("fetch_key", key), text)
+
+    def test_return_wording_still_returns_and_unclear_asks(self):
+        import assistant as A
+        self.assertEqual(A.keyword_decide("return the red corsa", None, self.d)["action"], "return_key")
+        self.assertEqual(A.keyword_decide("bring me a car", None, self.d)["action"], "ask")
+
+    def test_two_keys_matching_equally_is_not_guessed(self):
+        import assistant as A
+        self.d["2"]["customer"] = "Smith"
+        self.assertEqual(A.keyword_decide("the car for Smith", None, self.d)["action"], "ask")
+
+    def test_labels_are_saved_validated_and_never_leave_text(self):
+        import boxes as B, tempfile, os
+        with tempfile.TemporaryDirectory() as t:
+            st = B.Store(os.path.join(t, "b.json"))
+            st.set_label(2, car="Tesla", customer="Lee")
+            self.assertEqual(B.Store(os.path.join(t, "b.json")).get_directory()["2"]["car"], "Tesla")
+            with self.assertRaises(B.StoreError):
+                st.set_label(4, car="x")
+            with self.assertRaises(B.StoreError):
+                st.set_label(1, car="x" * 50)
+            with self.assertRaises(B.StoreError):
+                st.set_label(1, wheels="4")
+
+    def test_the_confirmation_says_which_car_it_means(self):
+        arm = TJ.Arm()
+        door = I.Frontdoor(TJ.store(), arm, lambda: dict(arm.pose))        # the real keyword fallback, no AI
+        r = door.request({"v": 1, "id": "1", "text": "get the blue golf"})
+        self.assertEqual(r["kind"], "confirm")
+        self.assertIn("VW Golf", r["message"])

@@ -248,6 +248,23 @@
         </div>
         <button class="teach-btn secondary" onclick="teachKey()">Update key</button>
 
+        <h3>Key labels (what each key is for)</h3>
+        <p class="muted">The AI uses these to find a key from a car, colour, registration or customer name.</p>
+        <div class="teach-row">
+            <select id="lblKey" class="KeyDropdown" onchange="teachLabelFill()">
+                <option value="1">Key 1</option>
+                <option value="2">Key 2</option>
+                <option value="3">Key 3</option>
+            </select>
+            <input id="lblCar" type="text" maxlength="40" placeholder="Car, e.g. Ford Focus">
+            <input id="lblColour" type="text" maxlength="40" placeholder="Colour">
+        </div>
+        <div class="teach-row">
+            <input id="lblReg" type="text" maxlength="40" placeholder="Registration">
+            <input id="lblCustomer" type="text" maxlength="40" placeholder="Customer name">
+        </div>
+        <button class="teach-btn secondary" onclick="teachLabel()">Save label</button>
+
         <h3>Preview a move (nothing moves)</h3>
         <div class="teach-row">
             <select id="prevKind" class="KeyDropdown">
@@ -428,7 +445,7 @@
             const job = await response.json();
             const steps = job.of ? " (step " + job.step + " of " + job.of + ")" : "";
 
-            line.textContent = job.status + steps + (job.message ? ": " + job.message : "");
+            line.textContent = job.status + steps + (job.message ? ": " + job.message : "") + (job.plain ? " " + job.plain : "");
             line.className = job.status === "failed" ? "failed" : job.status === "done" ? "done" : "";
         } catch (error) {
             line.textContent = "Job status unavailable.";
@@ -493,6 +510,8 @@
             document.getElementById("teachMissing").textContent = "Could not read what is saved.";
             return;
         }
+        teachDirectory = r.directory || {};
+        if (document.activeElement && !["lblCar", "lblColour", "lblReg", "lblCustomer"].includes(document.activeElement.id)) { teachLabelFill(); }
         document.getElementById("teachPose").textContent = r.pose ? fmtPlace(r.pose) + " mm" : "Unknown";
         const rows = [];
         for (const k of ["1", "2", "3"]) {
@@ -523,6 +542,23 @@
 
     async function teachKey() {
         teachShow(await teachPost({ action: "key", which: Number(document.getElementById("fixKey").value), where: document.getElementById("fixWhere").value }));
+    }
+
+    let teachDirectory = {};
+    function teachLabelFill() {
+        const e = teachDirectory[document.getElementById("lblKey").value] || {};
+        document.getElementById("lblCar").value = e.car || "";
+        document.getElementById("lblColour").value = e.colour || "";
+        document.getElementById("lblReg").value = e.reg || "";
+        document.getElementById("lblCustomer").value = e.customer || "";
+    }
+
+    async function teachLabel() {
+        const r = await teachPost({ action: "label", which: Number(document.getElementById("lblKey").value),
+            car: document.getElementById("lblCar").value, colour: document.getElementById("lblColour").value,
+            reg: document.getElementById("lblReg").value, customer: document.getElementById("lblCustomer").value });
+        if (r.ok) { teachDirectory = r.directory; }
+        teachShow(r);
     }
 
     async function teachPreview() {

@@ -59,11 +59,18 @@ def _size(size):
     return {k: _num(size[k], "size " + k, *SIZE_RANGE) for k in ("w", "d", "h")}
 
 
+DIRECTORY_FIELDS = ("car", "colour", "reg", "customer")
+# DEMO labels so the desk has something to look up until the real ones are typed in (Training mode, "Key labels").
+DEFAULT_DIRECTORY = {"1": {"car": "Ford Focus", "colour": "white", "reg": "AB12 CDE", "customer": "Smith"},
+                     "2": {"car": "VW Golf", "colour": "blue", "reg": "FG34 HIJ", "customer": "Jones"},
+                     "3": {"car": "Vauxhall Corsa", "colour": "red", "reg": "KL56 MNO", "customer": "Patel"}}
+
+
 class Store:
     def __init__(self, path=None):
         self.path = path or DEFAULT_PATH
         self.data = {"version": 1, "boxes": {k: None for k in KEYS}, "tray": None, "home": list(DEFAULT_HOME), "constants": dict(DEFAULT_CONSTANTS),
-                     "keys": {k: "box" for k in KEYS}}
+                     "keys": {k: "box" for k in KEYS}, "directory": {k: dict(v) for k, v in DEFAULT_DIRECTORY.items()}}
         self.load()
 
     # ---- file ----
@@ -90,6 +97,10 @@ class Store:
         for k in KEYS:                                 # an older file, or one missing a key, defaults that key to "box"
             if keys.get(k) in WHERE:
                 self.data["keys"][k] = keys[k]
+        dr = d.get("directory") if isinstance(d.get("directory"), dict) else {}
+        for k in KEYS:                                 # a missing entry keeps its default; text only, at most 40 characters a field
+            if isinstance(dr.get(k), dict):
+                self.data["directory"][k] = {f: str(dr[k].get(f, ""))[:40] for f in DIRECTORY_FIELDS}
 
     def save(self):
         folder = os.path.dirname(self.path) or "."
@@ -169,6 +180,23 @@ class Store:
         if where not in WHERE:
             raise StoreError("BAD_WHERE", "where must be one of %s" % (WHERE,))
         self.data["keys"][str(key)] = where
+        self.save()
+
+    # ---- what each key is for (car, colour, registration, customer): words only, they never reach the motion code ----
+    def get_directory(self):
+        return {k: dict(v) for k, v in self.data["directory"].items()}
+
+    def set_label(self, key, **fields):
+        if str(key) not in KEYS:
+            raise StoreError("BAD_KEY", "There is no key %r (1, 2 or 3)" % (key,))
+        entry = dict(self.data["directory"][str(key)])
+        for f, v in fields.items():
+            if f not in DIRECTORY_FIELDS:
+                raise StoreError("BAD_LABEL", "Unknown label field %r" % (f,), "", "Use one of %s." % (DIRECTORY_FIELDS,))
+            if not isinstance(v, str) or len(v.strip()) > 40:
+                raise StoreError("BAD_LABEL", "%s must be text of at most 40 characters" % f)
+            entry[f] = v.strip()
+        self.data["directory"][str(key)] = entry
         self.save()
 
     # ---- reading ----

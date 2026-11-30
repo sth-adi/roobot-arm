@@ -33,7 +33,31 @@ def _key_in(request):
     return found.pop() if len(found) == 1 else None
 
 
-def keyword_decide(request, last_move=None):
+FILLER = {"the", "a", "an", "for", "of", "to", "my", "mr", "mrs", "ms", "miss", "dr", "please", "car", "key", "keys", "and", "is", "its", "s", "with", "from", "in", "on"}
+
+
+def find_key(request, directory):
+    """The one key whose label (car, colour, registration, customer) the request names, else None. Words only: it returns a key number
+    1-3 and nothing else, so a wrong or odd match can at worst pick the wrong key (which is confirmed first), never a position."""
+    if not directory:
+        return None
+    req = {w for w in re.findall(r"[a-z0-9]+", request.lower()) if w not in FILLER and len(w) > 1}
+    best, scores = {}, {}
+    for k, entry in directory.items():
+        words = set()
+        for f in ("car", "colour", "reg", "customer"):
+            text = str(entry.get(f, "")).lower()
+            words |= {w for w in re.findall(r"[a-z0-9]+", text) if w not in FILLER and len(w) > 1}
+            if f == "reg" and text:
+                words.add(re.sub(r"[^a-z0-9]", "", text))                                   # "AB12CDE" typed without the space
+        req_joined = {re.sub(r"[^a-z0-9]", "", request.lower())} if len(req) <= 6 else set()
+        scores[k] = len(req & words) + (2 if any(r and r in j for j in req_joined for r in words if len(r) >= 6) else 0)
+    top = max(scores.values(), default=0)
+    winners = [k for k, v in scores.items() if v == top]
+    return int(winners[0]) if top > 0 and len(winners) == 1 else None
+
+
+def keyword_decide(request, last_move=None, directory=None):
     """The decision by words alone. Always returns a valid action (ask when it is not sure)."""
     quick = keyword_action(request, last_move)
     if quick:
@@ -45,8 +69,11 @@ def keyword_decide(request, last_move=None):
                 pass
     w = set(re.findall(r"[a-z]+", request.lower()))
     wants_return, wants_fetch = bool(w & RETURN), bool(w & FETCH)
+    named = _key_in(request) or find_key(request, directory)
+    if named and not wants_return and not wants_fetch:                  # "Smith's Golf": naming a car is asking for its key
+        wants_fetch = True
     if wants_return != wants_fetch:
-        a = {"action": "return_key" if wants_return else "fetch_key", "key": _key_in(request), "reason": "keyword match"}
+        a = {"action": "return_key" if wants_return else "fetch_key", "key": named, "reason": "keyword match"}
         try:
             return dict(C.validate_action(a), by="keywords")
         except C.ContractError:
@@ -131,6 +158,8 @@ def _groq(request, state, key, model, timeout=15):
               '"key": <1, 2 or 3 for fetch_key/return_key>, "on": <true/false for magnet>, "dx": <mm>, "dy": <mm>, "dz": <mm>, "question": <for ask>, "reason": <short>}. '
               "fetch_key moves a key from its box to the tray; return_key moves it from the tray back to its box. If the person did not say which key, or the request is unclear, "
               "use ask with one short question. move_by is a small nudge (at most 100 mm total) and is NEVER used to fetch or return a key. status is a question, no motion. "
+              "Key directory (which car, colour, registration and customer each key number belongs to; use it to turn a description such as a name or a car into the key number): "
+              + json.dumps(state.get("directory") or {}) + ". "
               "Arm state: " + json.dumps({k: state.get(k) for k in ("busy", "at_home", "holding", "keys")}))
     return _call(system, request, key, model, timeout)
 
@@ -165,6 +194,6 @@ def decide(request, state=None):
             err = AG._why(e)
     else:
         err = "no GROQ_API_KEY found (environment or .env in the repository folder)"
-    d = keyword_decide(request, state.get("last_move"))
+    d = keyword_decide(request, state.get("last_move"), state.get("directory"))
     d["ai_error"] = err
     return d

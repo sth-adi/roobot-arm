@@ -109,3 +109,14 @@ class Decide(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExplainTest(unittest.TestCase):
+    def test_board_names_win_and_codes_have_a_plain_line(self):
+        import contract as C2
+        e = {"code": "EXE_FAILED", "title": "Sam's exe reported an error", "detail": "exit code 1: Connection failed: Arduino reported errors: 7 (Motor Stall)"}
+        self.assertIn("in its way", C2.explain(e))
+        self.assertIn("USB", C2.explain({"code": "NOT_REACHED", "title": "x", "detail": ""}))
+        self.assertEqual(C2.explain({"code": "WHATEVER", "title": "x", "detail": ""}), "")
+        self.assertIn("plain", C2.job_status("j", "failed", 1, 2, "m", e))
+        self.assertNotIn("plain", C2.job_status("j", "running", 1, 2))

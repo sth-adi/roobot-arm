@@ -139,6 +139,43 @@ def reply(rid, kind, message, action=None, job=None, by=None, token=None, error=
     return {"v": VERSION, "id": rid, "kind": kind, "message": message, "action": action, "job": job, "by": by, "token": token, "error": error, "heard": heard}
 
 
+PLAIN_BY_CODE = {
+    "EXE_MISSING": "The arm's control program could not be found, so nothing was sent. Ask the technician to check the installation.",
+    "NOT_REACHED": "The arm did not answer in time. Check the USB cable and that the arm is powered, then try again.",
+    "EXE_FAILED": "The arm's control program stopped with an error, so the move was cancelled.",
+    "STOPPED": "The arm was stopped. It is holding where it was.",
+    "NEEDS_PERSON": "The arm needs a person to look at it before it carries on.",
+    "BUSY": "The arm is still busy with another job.",
+    "NO_POSITION": "The arm's position is not known yet, so nothing was moved.",
+}
+# What the board's own error names (read out of Sam's exe message) mean at the desk.
+PLAIN_BY_BOARD = (("Invalid Angle", "A move asked a joint to go past its range, so the arm refused it."),
+                  ("Out Of Limits", "A move went outside what the arm can reach, so it was refused."),
+                  ("Emergency Stop", "The emergency stop was pressed. Release it and check the arm before trying again."),
+                  ("Motor Stall", "A joint could not move, so something may be in its way. Check the arm is clear."),
+                  ("Over Current", "A motor drew too much power. Switch off, check nothing is blocking it, then try again."),
+                  ("Overtemperature", "A motor is too hot. Leave the arm to cool before trying again."),
+                  ("Power Failure", "The arm lost power. Check the supply."),
+                  ("Servo", "The arm's servos did not start up. Switch the arm off and on again."),
+                  ("Invalid Packet", "The arm received a garbled command, so it did nothing. Try again."),
+                  ("Timed out", "The arm did not answer in time. Check the USB cable and that the arm is powered."),
+                  ("connection lost", "The USB link to the arm was lost. Check the cable."),
+                  ("Cannot open", "The arm's USB port could not be opened. Check the cable, and that no other program is using it."),
+                  ("outside the reachable", "That position is out of the arm's reach, so nothing was moved."))
+
+
+def explain(error):
+    """A plain-English sentence for the person at the desk, from a job error ({"code","title","detail"}). Fixed text, so it can never be wrong
+    about what to do: the board's own error names win over the generic one for the code."""
+    if not isinstance(error, dict):
+        return ""
+    blob = "%s %s" % (error.get("title", ""), error.get("detail", ""))
+    for needle, text in PLAIN_BY_BOARD:
+        if needle.lower() in blob.lower():
+            return text
+    return PLAIN_BY_CODE.get(error.get("code"), "")
+
+
 def job_status(job, status, step=None, of=None, message="", error=None):
     """The status packet going back to the page. error: None or {"code", "title", "detail"} (the same fields the hub's structured errors have)."""
     if status not in STATUSES:
@@ -146,7 +183,10 @@ def job_status(job, status, step=None, of=None, message="", error=None):
     if error is not None and not (isinstance(error, dict) and {"code", "title"} <= set(error)):
         raise ValueError("error needs code and title")
     led = "attention" if error and error.get("code") == "NEEDS_PERSON" else LED[status]
-    return {"v": VERSION, "job": job, "status": status, "step": step, "of": of, "message": message, "error": error, "led": led}
+    out = {"v": VERSION, "job": job, "status": status, "step": step, "of": of, "message": message, "error": error, "led": led}
+    if error:
+        out["plain"] = explain(error)
+    return out
 
 
 def step_message(job, step, of, pose):

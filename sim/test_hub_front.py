@@ -46,7 +46,7 @@ class HubUsesTheFrontDoor(unittest.TestCase):
 
     def test_a_typed_request_is_confirmed_then_run_and_reported_in_the_chat(self):
         self.h.ask("get me the second key")
-        self.assertTrue(any("Fetch key 2?" in t for t in self.texts("robot")))
+        self.assertTrue(any("Fetch key 2 - blue VW Golf" in t for t in self.texts("robot")))
         self.assertIsNone(server._front["door"].runner.last)                 # nothing moved yet
         self.h.ask("yes")
         self.wait_state("done")

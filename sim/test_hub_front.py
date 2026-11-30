@@ -75,17 +75,11 @@ class HubUsesTheFrontDoor(unittest.TestCase):
         self.assertIn(door.job()["status"], ("stopped", "done"))               # the virtual arm is fast: it may already be done
         self.assertTrue(door.runner.sender.stopped or door.job()["status"] == "done")
 
-    def test_without_the_front_door_the_old_path_is_used(self):
+    def test_without_the_front_door_ask_says_so(self):
         server._front["door"] = None
         h = H.Hub(self.url)
-        before = len(h.chat) and h.chat[-1]["id"]                              # the chat list is shared between Hub objects: look only at what is new
-        h.ask("go home")
-        end = time.time() + 10
-        while time.time() < end and h.task.get("state") in (None, "working", "running"):
-            time.sleep(0.1)
-        new = [m for m in h.chat if m["id"] > before]
-        self.assertTrue(any(m["role"] == "user" for m in new))
-        self.assertTrue(any("Groq was not used" in m["text"] or "home" in m["text"].lower() for m in new if m["role"] != "user"))      # the old agent answered
+        with self.assertRaises(RuntimeError):
+            h.ask("go home")
 
 
 class HubShowsTheFrontDoorsArm(unittest.TestCase):

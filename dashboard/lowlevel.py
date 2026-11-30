@@ -23,9 +23,7 @@ nothing talks to that backend any more. BackendError lives here, not in a "backe
 import json
 import math
 import os
-import shlex
 import subprocess
-import sys
 import tempfile
 import threading
 import time

@@ -4,10 +4,8 @@ A pose is {"x","y","z","angle","action"} in the arm's base frame (mm, degrees). 
 can be played backwards: going forward you grab at the box and release at the tray, going back you grab at the tray and release
 at the box. Reversing flips the order and swaps grab and release. The magnet state at each pose is derived by running the actions.
 """
-import json
 import math
 import re
-from pathlib import Path
 
 FORMAT = "roobot-arm-sequence"
 VERSION = 2
@@ -119,55 +117,3 @@ def with_speeds(seq, speeds):
 def to_saved(seq):
     """(positions as ArmSim.saved wants them, magnet state per position)."""
     return [(p["x"], p["y"], p["z"], p["angle"]) for p in seq["poses"]], states_from_actions([p["action"] for p in seq["poses"]])
-
-
-class Library:
-    def __init__(self, folder):
-        self.folder = Path(folder)
-
-    def _path(self, name):
-        if not NAME_RE.match(name or ""):
-            raise ValueError("name: letters, digits, - and _ only")
-        return self.folder / (name + ".json")
-
-    def save(self, seq):
-        if not seq.get("name"):
-            raise ValueError("give the sequence a name")
-        self.folder.mkdir(parents=True, exist_ok=True)
-        p = self._path(seq["name"])
-        p.write_text(json.dumps(seq, indent=2) + "\n", encoding="utf-8")
-        return p
-
-    def get(self, name):
-        p = self._path(name)
-        if not p.exists():
-            raise KeyError(name)
-        return validate(json.loads(p.read_text(encoding="utf-8")))
-
-    def delete(self, name):
-        p = self._path(name)
-        if not p.exists():
-            raise KeyError(name)
-        p.unlink()
-
-    def rename(self, old, new):
-        src, dst = self._path(old), self._path(new)
-        if not src.exists():
-            raise KeyError(old)
-        if dst.exists():
-            raise ValueError("there is already a sequence called %s" % new)
-        seq = self.get(old)
-        seq["name"] = new
-        self.save(seq)
-        src.unlink()
-
-    def list(self):
-        out = []
-        for p in sorted(self.folder.glob("*.json")) if self.folder.exists() else []:
-            try:
-                s = validate(json.loads(p.read_text(encoding="utf-8")))
-            except (ValueError, OSError):
-                continue
-            out.append({"name": s["name"] or p.stem, "description": s["description"], "count": s["count"],
-                        "requires": s["requires"], "ends": s["ends"]})
-        return out

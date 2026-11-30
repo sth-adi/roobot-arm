@@ -1090,14 +1090,6 @@ function mountArm(root) {
         <div class="inline" style="margin-top:8px"><input id="q-ask" placeholder="Ask the arm: put the key on the tray" maxlength="300" aria-label="Ask the arm" style="flex:1"><button class="btn sm" id="q-go" type="button">Do it</button></div>
         <div class="note"><span class="st idle" id="q-ai" role="status">AI: checking</span></div>
         <div class="note" id="q-log" role="status"></div>
-        <details class="sidesec" id="s-lib"><summary>Sequences</summary>
-          <div class="inline" style="margin-top:6px"><input id="s-name" placeholder="name, e.g. box2_to_tray" maxlength="48" aria-label="Sequence name"><button class="btn sm" id="s-send" type="button">Save to host</button></div>
-          <input id="s-desc" placeholder="what it does" maxlength="400" aria-label="Sequence description" style="width:100%;margin-top:4px">
-          <div class="inline" style="margin-top:4px"><input id="s-req" placeholder="needs key in (box2)" maxlength="20" aria-label="Key must start in" size="14"><input id="s-end" placeholder="leaves key on (tray)" maxlength="20" aria-label="Key ends on" size="14"></div>
-          <div id="s-list" class="seqlist" role="list" aria-label="Saved sequences"></div>
-          <div class="inline" style="margin-top:6px"><button class="btn sm" id="s-copy" type="button">Copy JSON</button><button class="btn sm" id="s-load" type="button">Load JSON</button></div>
-          <div class="note">Saved positions become poses; the magnet is stored as grab / release so a sequence can be run backwards. Files go in sequences/ on the host.</div>
-        </details>
         <div class="note" style="margin-top:6px">Hold the tip within 2 cm of a key and switch the magnet on to pick it up. Switch it off to let go: it falls onto whatever is below. The X button does the same.</div>
         <div class="note mono" id="w-keys"></div></div>
       <div class="sidesec"><h2>Input</h2><div class="note mono" id="s-in"></div></div>
@@ -1131,41 +1123,6 @@ function mountArm(root) {
   showTask();
   const taskTimer = setInterval(() => { if (!document.body.contains($r("#q-log"))) return clearInterval(taskTimer); showTask(); }, 1500);
   $r("#w-mag").addEventListener("click", async () => { const r = await api("/api/world", { magnet: "toggle" }); if (!r.ok) toast(r.error || "The hub is not reachable", "bad"); });
-  const refreshSeqs = async () => {
-    try {
-      const j = await (await fetch("/api/sequences")).json(); const list = $r("#s-list");
-      list.innerHTML = (j.sequences || []).map((q) => `<div class="seqrow" role="listitem" data-name="${esc(q.name)}">
-        <div class="seqname"><b>${esc(q.name)}</b> <span class="muted">${q.count} poses</span><div class="muted">${esc(q.description || "")}</div></div>
-        <div class="inline"><button class="btn sm" data-act="run" type="button">Run</button><button class="btn sm" data-act="rev" type="button">Reverse</button>
-        <button class="btn sm" data-act="ren" type="button" aria-label="Rename ${esc(q.name)}">Rename</button><button class="btn sm danger" data-act="del" type="button" aria-label="Delete ${esc(q.name)}">Delete</button></div></div>`).join("") || '<div class="muted">No sequences yet. Save the current positions above.</div>';
-    } catch (e) { /* hub not reachable */ }
-  };
-  refreshSeqs();
-  $r("#s-list").addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-act]"); if (!btn) return;
-    const name = btn.closest(".seqrow").dataset.name, act = btn.dataset.act;
-    if (act === "run" || act === "rev") {
-      const r = await api("/api/sequence", { name, use: true, run: true, reverse: act === "rev" });
-      toast(r.ok ? `Running ${r.name}${act === "rev" ? " reversed" : ""}` : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad");
-    } else if (act === "del") {
-      if (!window.confirm(`Delete the sequence "${name}"?`)) return;
-      const r = await api("/api/sequence", { delete: name }); toast(r.ok ? `Deleted ${name}` : (r.error || "Could not delete"), r.ok ? "ok" : "bad"); refreshSeqs();
-    } else if (act === "ren") {
-      const to = (window.prompt(`New name for "${name}"`, name) || "").trim(); if (!to || to === name) return;
-      const r = await api("/api/sequence", { rename: { from: name, to } }); toast(r.ok ? `Renamed to ${to}` : (r.error || "Could not rename"), r.ok ? "ok" : "bad"); refreshSeqs();
-    }
-  });
-  $r("#s-send").addEventListener("click", async () => {
-    const r = await api("/api/sequence", { name: $r("#s-name").value.trim(), description: $r("#s-desc").value.trim(),
-      requires: $r("#s-req").value.trim() ? { key_in: $r("#s-req").value.trim() } : {}, ends: $r("#s-end").value.trim() ? { key_on: $r("#s-end").value.trim() } : {} });
-    toast(r.ok ? `Saved ${r.packet.name} (${r.packet.count} poses) on the host: ${r.path}` : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad"); refreshSeqs(); });
-  $r("#s-copy").addEventListener("click", async () => {
-    try { const j = JSON.stringify(await (await fetch("/api/sequence")).json(), null, 2); await navigator.clipboard.writeText(j); toast("Sequence JSON copied", "ok"); }
-    catch (e) { toast("Could not copy; use Send sequence to host", "bad"); } });
-  $r("#s-load").addEventListener("click", async () => {
-    const t = window.prompt("Paste a sequence JSON packet"); if (!t) return;
-    let pkt; try { pkt = JSON.parse(t); } catch (e) { return toast("That is not valid JSON", "bad"); }
-    const r = await api("/api/sequence", { load: pkt }); toast(r.ok ? `Loaded ${r.loaded} positions` : (r.error || "The hub is not reachable"), r.ok ? "ok" : "bad"); });
   $r("#w-reset").addEventListener("click", () => api("/api/world", { reset: true }));
   $r("#s-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($r("#s-url").value); toast("Link copied", "ok"); } catch (e) { $r("#s-url").select(); } });
   const joints = $r("#v-joints");

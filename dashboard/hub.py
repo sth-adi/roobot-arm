@@ -46,12 +46,9 @@ from sim.armsim import ArmSim, STALE_S, internal_from_wire, wire_from_internal, 
 from stamp import code_stamp  # noqa: E402
 from sim.workcell import Workcell  # noqa: E402
 import sim.sequences as SEQ  # noqa: E402
-import sim.tuner as TUNER  # noqa: E402
 import sim.servo_map as SERVOMAP  # noqa: E402
 import agent as AGENT  # noqa: E402
 import preflight as PRE  # noqa: E402
-LIBRARY = SEQ.Library(ROOT / "sequences")
-CALIB = TUNER.Calibration(str(ROOT / "tuning"))        # limits learned from real-arm trials, per sequence (local to this PC)
 
 IS_WIN = sys.platform == "win32"
 NOWIN = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
@@ -433,7 +430,7 @@ class Hub:
                 "angles": snap["angles"], "linear": snap.get("linear"), "mode": snap["mode"]}}
 
     def _points_check_free(self):
-        if self.tune.get("state") == "running" or self.trial.get("state") in ("homing", "running") or self.task.get("state") in ("working", "running"):
+        if self.task.get("state") in ("working", "running"):
             raise RuntimeError("the arm is busy with something else: let it finish first")
 
     def points_action(self, d):
@@ -932,14 +929,11 @@ class Hub:
     task = {"state": "idle"}
     last_run = None
     last_move = None                                # {"dx","dy","dz"} of the nudge done most recently, while it is still the last thing done (so "move it back" can reverse it)
-    tune = {"state": "idle"}                        # the speed tuner (its own mode, simulation only): idle | running | done | cancelled | failed
-    _tune_cancel = False
     points = None                                   # three points of the user's choosing to move between (see points_action)
     points_loop = False
     mirror = {"on": False}                          # mirror mode: the real arm (USB jog sketch) follows the virtual arm's joint angles; off until switched on
     _mirror_test = None                             # (joint index, start time) while one joint is being wiggled to find out which is which
     _mirror_angle = None                            # (joint index, servo degrees) while one joint is held at an angle to measure it against the model
-    trial = {"state": "idle"}                       # a real-arm trial of tuned speeds: idle | homing | running | verdict | done | failed | aborted
     chat = []                                       # the conversation shown on the Chat page: user / ai / robot / error messages
     _chat_seq = 0
 
@@ -1040,16 +1034,7 @@ class Hub:
             return self._stop_now(request)
         if self._front_ask(request):
             return
-        if self.task.get("state") in ("working", "running"):
-            raise RuntimeError("a task is already running")
-        if self.tune.get("state") == "running":
-            raise RuntimeError("the speed tuner is running: wait for it or cancel it")
-        if self.trial.get("state") in ("homing", "running"):
-            raise RuntimeError("a speed trial is running on the arm: wait for it or abort it")
-        self.task = {"state": "working", "request": request, "log": [], "error": None, "warning": None}
-        self.chat_add("user", request)
-        Hub._tid += 1
-        threading.Thread(target=self._do_task, args=(request, Hub._tid), daemon=True).start()
+        raise RuntimeError("the arm's front door is not running: start server.py (the AI front door) first")
 
     def _tlog(self, msg, state=None, chat=True):
         self.task["log"].append(msg)
@@ -1107,308 +1092,21 @@ class Hub:
                     self.cell.set_magnet(False)
                 self.sim.go_home()
 
-    def _do_action(self, act, plan, st, tid=0):
-        """The quick commands the AI can ask for: status, go_home, magnet. Fixed menu: no coordinates, nothing the model wrote reaches the arm."""
-        bad = PRE.check_action(plan, st, st.get("source") != "esp32" or self.armed)
-        if bad:
-            return self._fail(bad)
-        if act == "status":
-            return self._tlog(PRE.describe(st), "done")
-        if act == "stop":
-            return self._stop_now(self.task.get("request", ""), echo=False)
-        if act == "move_by":
-            return self._do_move(plan, st, tid)
-        if act == "go_home":
-            self.last_move = None
-            if st["at_home"]:
-                return self._tlog("Already at home", "done")
-            self._tlog("Going home", "running")
-            self._send_home(st, release=False)
-            if not self._wait(lambda: self.state_packet()["at_home"], self._t(30)):
-                return self._fail(PRE.err("HOME_FAILED", "The arm could not get to its home position", "It did not reach home within 30 s.",
-                                          "Check the arm is powered and armed, then try again."))
-            return self._tlog("At home", "done")
-        if act == "magnet":
-            want = bool(plan.get("on"))
-            if bool(st["magnet"]) == want:
-                return self._tlog("The magnet is already %s" % ("on" if want else "off"), "done")
-            if st.get("source") == "esp32":
-                self._esp_tap("X")                  # the firmware toggles on each X press
-            else:
-                with self.sim_lock:
-                    self.cell.set_magnet(want)
-            if not self._wait(lambda: bool(self.state_packet()["magnet"]) == want, 6):
-                return self._fail(PRE.err("MAGNET_FAILED", "The magnet did not switch %s" % ("on" if want else "off"), "The arm did not report the change.",
-                                          "Check the relay wiring and the magnet pin setting."))
-            return self._tlog("Magnet %s" % ("on" if want else "off"), "done")
-        return self._fail(PRE.err("INTERNAL", "Unknown action %s" % act))
 
-    def _do_move(self, plan, st, tid):
-        """A small relative nudge, run as a one-pose sequence (so it uses the same straight-line move the ESP32 already runs). Checked first, capped, operator-style."""
-        if PRE.has_topic(self.task.get("request", "")):
-            return self._fail(PRE.err("FREE_MOVE_NOT_FOR_KEYS", "Free movement is not used for keys, boxes or the tray",
-                                      "Fetching and returning keys only run a taught, checked sequence.", "Ask for the key by name, or teach the move as a sequence."))
-        pose = st.get("pose") or {}
-        with self.sim_lock:
-            reach = lambda x, y, z, a: bool(self.sim.ik_report((x, y, z, a))["reachable"])
-            bad = PRE.check_move(plan, pose, reach)
-        if bad:
-            return self._fail(bad)
-        d = [float(plan.get(k) or 0.0) for k in ("dx", "dy", "dz")]
-        target = (float(pose["x"]) + d[0], float(pose["y"]) + d[1], float(pose["z"]) + d[2], float(pose["angle"]))
-        mm = sum(c * c for c in d) ** 0.5
-        self._tlog("Moving %.0f mm (dx %+.0f, dy %+.0f, dz %+.0f)" % (mm, *d), "running")
-        self.load_sequence(SEQ.make_sequence([target], [False], "nudge", "free movement"), False, True)   # no magnet action: a nudge leaves the magnet as it is
-        if not self._wait(lambda: self._run_once is None, self._t(60)):
-            return self._fail(PRE.err("RUN_TIMEOUT", "The move did not finish", "It was still running after %d s." % self._t(60), "Say stop, then go home."))
-        if self._tid != tid:
-            return
-        self.last_move = {"dx": d[0], "dy": d[1], "dz": d[2]}
-        self._tlog("Moved", "done")
 
-    def _ensure_home(self, st, log=None):
-        """Get the arm to home grip (magnet off, at home) before a run. None when it is there, else a structured error."""
-        if st["home_grip"]:
-            return None
-        (log or self._tlog)("Not at home grip: going home first")
-        self._send_home(st, release=True)
-        if not self._wait(lambda: self.state_packet()["at_home"] and not self.state_packet()["magnet"], self._t(30)):
-            return PRE.err("HOME_FAILED", "The arm could not get to its home position", "It did not reach home grip within 30 s.",
-                           "Check the arm is powered and armed, then try again.")
-        return None
 
-    def _do_task(self, request, tid=0):
-        try:
-            st = self.state_packet()
-            library = LIBRARY.list()
-            self.chat_add("system", "Asking the AI: %d sequences in the library, arm state %s" % (len(library), json.dumps({k: st.get(k) for k in ("at_home", "holding", "last_run", "last_move")})))
-            plan = AGENT.choose(request, library, st)
-            if plan.get("ai_error"):
-                self.task["warning"] = "Groq was not used: " + plan["ai_error"]
-                self._tlog("Groq was not used: " + plan["ai_error"])
-            self.chat_add("ai", plan.get("reason") or "", by=plan.get("by"), model=plan.get("model"), action=plan.get("action"), sequence=plan.get("sequence"), reverse=plan.get("reverse"),
-                          on=plan.get("on"), dx=plan.get("dx"), dy=plan.get("dy"), dz=plan.get("dz"),
-                          raw=plan.get("raw"), ms=plan.get("ms"), tokens=plan.get("tokens"))
-            act = plan.get("action") or "run_sequence"
-            if act != "run_sequence":
-                self.task["plan"] = plan
-                self._tlog("Chose action %s (%s, %s)" % (act, plan.get("by"), plan.get("reason") or ""), chat=False)
-                return self._do_action(act, plan, st, tid)
-            if not plan["sequence"]:
-                return self._fail(PRE.no_sequence(request, plan))
-            seq = LIBRARY.get(plan["sequence"])
-            self.task["plan"] = plan
-            self._tlog("Chose %s%s (%s, %s)" % (plan["sequence"], " reversed" if plan["reverse"] else "", plan["by"], plan["reason"]), chat=False)
-            if plan["reverse"]:
-                seq = SEQ.reverse(seq)
-            problems = PRE.check(request, plan, seq, st)
-            if problems:
-                return self._fail(problems[0])
-            bad = self._ensure_home(st)
-            if self._tid != tid:                         # stopped while going home
-                return
-            if bad:
-                return self._fail(bad)
-            self._tlog("At home grip: running", "running")
-            self.load_sequence(seq, False, True)
-            if not self._wait(lambda: self._run_once is None, self._t(120)):
-                return self._fail(PRE.err("RUN_TIMEOUT", "The sequence did not finish", "It was still running after %d s." % self._t(120), "Press B to send the arm home."))
-            if self._tid != tid:                         # stopped mid-run: _stop_now already told the person
-                return
-            time.sleep(1.5)                                  # let a released key finish falling before it is looked at
-            bad = PRE.verify(seq, st, self.state_packet(), request, plan)
-            if bad:
-                return self._fail(bad)
-            self.last_run = {"name": plan["sequence"], "reverse": plan["reverse"]}
-            self.last_move = None
-            fin = self.state_packet()
-            self._tlog("Done", "done", chat=False)
-            self.chat_add("robot", "Done", state="done", result={"at_home": fin.get("at_home"), "holding": fin.get("holding"), "magnet": fin.get("magnet"), "keys": fin.get("keys")})
-        except Exception as e:                       # a task must never kill the hub
-            self._fail(PRE.err("INTERNAL", "Something went wrong inside the hub", str(e)[:200], "Check the hub console."))
 
     # ---- speed tuner: runs the sequence headless in a private virtual arm, so it never moves the live arm or the one on screen ----
-    def tune_action(self, d):
-        a = d.get("action")
-        name = str(d.get("name") or "")
-        if a == "start":
-            if self.tune.get("state") == "running":
-                raise RuntimeError("a tuning run is already going")
-            if self.task.get("state") in ("working", "running"):
-                raise RuntimeError("the arm is busy with a task: let it finish first")
-            if self.trial.get("state") in ("homing", "running"):
-                raise RuntimeError("a speed trial is running on the arm")
-            seq = LIBRARY.get(name)
-            lim = TUNER.clean_limits(d.get("limits"))
-            gens = max(5, min(150, int(d.get("generations") or 40)))
-            start = [s or (self.sim.rate or 30.0) for s in SEQ.speeds_of(seq)] if d.get("from_current") else None
-            self._tune_cancel = False
-            self.tune = {"state": "running", "name": name, "gen": 0, "of": gens * 3, "best": None, "limits": lim, "started": time.time()}
-            threading.Thread(target=self._do_tune, args=(seq, start, lim, gens), daemon=True).start()
-        elif a == "cancel":
-            self._tune_cancel = True
-        elif a == "trial":
-            self._trial_start(name, float(d.get("scale") or 0))
-        elif a == "verdict":
-            self._trial_verdict(str(d.get("outcome") or ""))
-        elif a == "abort":
-            self._trial_abort()
-        elif a in ("apply", "clear"):
-            if self.tune.get("state") == "running":
-                raise RuntimeError("the tuner is running")
-            seq = LIBRARY.get(name)
-            if a == "apply":
-                res = self.tune.get("result")
-                if self.tune.get("name") != name or not res:
-                    raise ValueError("there is no tuning result for %s: run the tuner first" % name)
-                if res["tuned"]["failures"]:
-                    raise ValueError("this result still has failures in the simulation, so it will not be saved")
-                LIBRARY.save(SEQ.with_speeds(seq, res["speeds"]))
-                self.log("hub", "tuned speeds saved into sequence %s: %s deg/s" % (name, res["speeds"]))
-            else:
-                LIBRARY.save(SEQ.with_speeds(seq, None))
-                self.log("hub", "per-pose speeds cleared from sequence %s" % name)
-        else:
-            raise ValueError("unknown action")
-        return self.tune_status()
 
-    def tune_status(self, name=None):
-        d = dict(self.tune)
-        d["trial"] = dict(self.trial)
-        n = name or self.tune.get("name") or self.trial.get("name")
-        esp = self.esp_state()
-        d["board"] = {"esp": bool(esp), "pose_speeds": bool(esp and esp.get("poseSpeeds")), "armed": bool(self.armed),
-                      "mirror": bool(self.mirror["on"] and self.link.connected)}
-        if n:
-            try:
-                c = CALIB.load(n)
-                d["calib"] = {"name": n, "limits": c["limits"], "trials": c["trials"][-8:]}
-                tuned = self._tuned_speeds(n, LIBRARY.get(n))
-                if tuned:
-                    d["ladder"] = {"name": n, "allowed": CALIB.allowed_scale(n, tuned), "rungs": list(TUNER.LADDER)}
-            except (ValueError, KeyError):
-                pass
-        return d
 
-    def _arm_args(self):
-        return {"tool": self.sim.tool, "arm_limits": [list(p) for p in self.sim.limits], "homes": list(self.sim.homes)}
 
-    def _tuned_speeds(self, name, seq):
-        """The speeds a trial would use: the latest clean tuning result for this sequence, else the speeds saved in its file."""
-        res = self.tune.get("result") if self.tune.get("name") == name else None
-        if res and not res["tuned"]["failures"]:
-            return list(res["speeds"])
-        saved = SEQ.speeds_of(seq)
-        return [s or (self.sim.rate or 30.0) for s in saved] if any(saved) else None
 
     # ---- real-arm trials: the tuned speeds run on the arm, a fraction of them at first, and what the person sees corrects the limits ----
-    def _trial_log(self, msg):
-        self.trial.setdefault("log", []).append(msg)
-        self.log("hub", "trial: " + msg)
 
-    def _trial_start(self, name, scale):
-        if self.trial.get("state") in ("homing", "running"):
-            raise RuntimeError("a trial is already running")
-        if self.tune.get("state") == "running":
-            raise RuntimeError("the tuner is running")
-        if self.task.get("state") in ("working", "running"):
-            raise RuntimeError("the arm is busy with a task: let it finish first")
-        seq = LIBRARY.get(name)
-        tuned = self._tuned_speeds(name, seq)
-        if not tuned:
-            raise ValueError("tune %s first: there are no speeds to try yet" % name)
-        esp = self.esp_state()
-        if esp:
-            if not esp.get("poseSpeeds"):
-                raise ValueError("the firmware on the board does not read a speed per pose: flash Our firmware from the Firmware page first")
-        elif not (self.mirror["on"] and self.link.connected):
-            raise ValueError("nothing is carrying the run out on a real arm: either switch mirror mode on (Arm and board page, board on USB) "
-                             "or run Our firmware so it reports from the board")
-        if not (self.armed):
-            raise ValueError("the output is SAFE: arm it first, because a trial moves the real arm")
-        allowed = CALIB.allowed_scale(name, tuned)
-        if not (0.3 <= scale <= allowed + 1e-9):
-            raise ValueError("that rung is not open: the highest you can run now is %d%% (the rungs are %s, and each opens once the one below went ok)"
-                             % (round(allowed * 100), ", ".join("%d%%" % round(r * 100) for r in TUNER.LADDER)))
-        speeds = TUNER.scaled(tuned, scale)
-        lim = CALIB.load(name)["limits"]
-        self.trial = {"state": "homing", "name": name, "scale": scale, "tuned": [round(v, 1) for v in tuned], "speeds": speeds, "log": [],
-                      "predicted": TUNER.observed(seq, speeds, lim, **self._arm_args()), "started": time.time()}
-        self._trial_log("%d%% of the tuned speeds: %s deg/s" % (round(scale * 100), speeds))
-        threading.Thread(target=self._do_trial, args=(SEQ.with_speeds(seq, speeds),), daemon=True).start()
 
-    def _do_trial(self, seq):
-        tr = self.trial
-        try:
-            bad = self._ensure_home(self.state_packet(), self._trial_log)
-            if bad:
-                tr.update(state="failed", error=bad["title"] + ". " + (bad.get("hint") or ""))
-                return
-            if tr.get("state") == "aborted":
-                return
-            tr["state"] = "running"
-            self._trial_log("At home grip: running")
-            self.load_sequence(seq, False, True)
-            if not self._wait(lambda: self._run_once is None or tr.get("state") == "aborted", 120):
-                tr.update(state="failed", error="The sequence did not finish within 120 s. Press B to send the arm home.")
-                return
-            if tr.get("state") == "aborted":
-                return
-            time.sleep(1.0)
-            tr["state"] = "verdict"
-            self._trial_log("Finished: watch the arm and say how it went")
-        except Exception as e:                           # a trial must never kill the hub
-            tr.update(state="failed", error=str(e)[:300])
-            self._trial_log("failed: %s" % e)
 
-    def _trial_abort(self):
-        if self.trial.get("state") not in ("homing", "running"):
-            return
-        self.trial["state"] = "aborted"
-        try:
-            self._http("/sequence", {"poses": []}, timeout=2.0)       # an empty sequence stops a run on the ESP
-        except Exception:
-            pass
-        self._run_once = None
-        self._trial_log("aborted: the run was stopped (the SAFE button or Escape also cuts the output)")
 
-    def _trial_verdict(self, outcome):
-        tr = self.trial
-        if tr.get("state") != "verdict":
-            raise ValueError("there is no finished trial waiting for a verdict")
-        if outcome not in TUNER.OUTCOMES:
-            raise ValueError("outcome must be one of " + ", ".join(TUNER.OUTCOMES))
-        name = tr["name"]
-        seq = LIBRARY.get(name)
-        lim = CALIB.load(name)["limits"]
-        seen = TUNER.observed(seq, tr["speeds"], lim, **self._arm_args())
-        data, note = CALIB.record(name, tr["tuned"], tr["scale"], outcome, seen)
-        nxt = CALIB.allowed_scale(name, tr["tuned"])
-        if outcome == "ok":
-            note = ("These speeds are proven at full strength on the arm: save them into the sequence." if tr["scale"] >= TUNER.LADDER[-1] - 1e-9
-                    else "Good. The %d%% rung is open now." % round(nxt * 100))
-        else:
-            note += " Tune again to get speeds that respect it."
-        tr.update(state="done", outcome=outcome, note=note, seen=seen, limits=data["limits"])
-        self._trial_log("verdict %s: %s" % (outcome, note))
 
-    def _do_tune(self, seq, start, lim, gens):
-        def progress(g, of, best):
-            self.tune.update(gen=g, of=of, best=round(best, 2))
-        try:
-            res = TUNER.tune(seq, start, lim, generations=gens, progress=progress, cancel=lambda: self._tune_cancel,
-                             tool=self.sim.tool, arm_limits=[list(p) for p in self.sim.limits], homes=list(self.sim.homes))
-            self.tune.update(state="cancelled" if self._tune_cancel else "done", result=res)
-            self.log("hub", "tuner %s on %s: %.1f s -> %.1f s, %d failures, %d runs" % (self.tune["state"], self.tune["name"], res["baseline"]["time"],
-                                                                                    res["tuned"]["time"], res["tuned"]["failures"], res["evals"]))
-        except Exception as e:                           # a tuning run must never kill the hub
-            self.tune.update(state="failed", error=str(e)[:300])
-            self.log("hub", "tuner failed: %s" % e)
-
-    def current_sequence(self, name="", description="", requires=None, ends=None):
-        """The virtual arm's saved positions (with the magnet state of each) as a sequence packet."""
-        with self.sim_lock:
-            return SEQ.make_sequence(list(self.sim.saved), list(self.cell.saved_magnet), name, description, requires, ends)
 
     def load_sequence(self, pkt, reverse=False, run=False):
         """Put a sequence into the (cleared) saved list; optionally play it backwards and/or run it once."""
@@ -1457,7 +1155,7 @@ class Hub:
         act = {"on": "grab", "off": "release", None: None}.get(msg.get("magnet"), "bad")
         if act == "bad" or not all(math.isfinite(c) for c in (x, y, z, a)):
             return self._step_refuse("BAD_REQUEST", "That is not a step the hub understands")
-        if self._run_once is not None or self.task.get("state") in ("working", "running") or self.trial.get("state") in ("homing", "running"):
+        if self._run_once is not None or self.task.get("state") in ("working", "running"):
             return self._step_refuse("BUSY", "The arm is busy", "The hub is already moving the arm.", "Wait for it to finish, or stop it first.")
         with self.sim_lock:
             reachable = bool(self.sim.ik_report((x, y, z, a))["reachable"])
@@ -1520,15 +1218,6 @@ class Hub:
                         self.log("hub", "could not show the front door's arm: %s" % e)
             time.sleep(0.1 if self.front_busy else 0.3)
 
-    def store_sequence(self, name="", description="", requires=None, ends=None):
-        """Write the current sequence to sequences/ on this (host) machine."""
-        seq = self.current_sequence(name, description, requires, ends)
-        if not name:
-            name = "sequence-%s" % time.strftime("%Y%m%d-%H%M%S")
-            seq["name"] = name
-        path = LIBRARY.save(SEQ.validate(seq))
-        self.log("hub", "sequence %s (%d poses) saved to %s" % (name, seq["count"], path))
-        return path, seq
 
     def _sim_snapshot(self):
         with self.sim_lock:
@@ -1664,20 +1353,12 @@ class Handler(BaseHTTPRequestHandler):
                                               {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]})
         if path == "/api/status":
             return self._json(200, HUB.snapshot())
-        if path == "/api/sequence":
-            return self._json(200, HUB.current_sequence())
         if path == "/api/state":
             return self._json(200, HUB.state_packet())
         if path == "/api/step/status":
             return self._json(200, HUB.step_status())
         if path == "/api/points":
             return self._json(200, HUB.points_status())
-        if path == "/api/tune":
-            q = urllib.parse.parse_qs(self.path.partition("?")[2])
-            try:
-                return self._json(200, HUB.tune_status((q.get("name") or [None])[0]))
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
         if path == "/api/chat":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
             try:
@@ -1685,15 +1366,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 since = 0
             return self._json(200, HUB.chat_since(since))
-        if path == "/api/sequences":
-            return self._json(200, {"sequences": LIBRARY.list()})
-        if path.startswith("/api/sequences/"):
-            try:
-                return self._json(200, LIBRARY.get(urllib.parse.unquote(path.rsplit("/", 1)[1])))
-            except KeyError:
-                return self._json(404, {"error": "no such sequence"})
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
         if path == "/api/events":
             return self._events()
         if path == "/":
@@ -1805,28 +1477,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(403, {"error": "forbidden"})
                 threading.Thread(target=HTTPD.shutdown, daemon=True).start()
                 return self._json(200, {"ok": True})
-            if path == "/api/sequence":         # save the move sequence on the host as JSON, load one back, or run one from the library
-                try:
-                    rev, run = bool(d.get("reverse")), bool(d.get("run"))
-                    if isinstance(d.get("delete"), str):
-                        LIBRARY.delete(d["delete"])
-                        HUB.log("hub", "sequence %s deleted" % d["delete"])
-                        return self._json(200, {"ok": True})
-                    if isinstance(d.get("rename"), dict):
-                        LIBRARY.rename(str(d["rename"].get("from", "")), str(d["rename"].get("to", "")))
-                        return self._json(200, {"ok": True})
-                    if "load" in d:
-                        seq = HUB.load_sequence(d["load"], rev, run)
-                        return self._json(200, {"ok": True, "loaded": seq["count"], "name": seq["name"]})
-                    if isinstance(d.get("name"), str) and d.get("use"):      # {"name": "x", "use": true, "reverse": false, "run": true}
-                        seq = HUB.load_sequence(LIBRARY.get(d["name"]), rev, run)
-                        return self._json(200, {"ok": True, "loaded": seq["count"], "name": seq["name"]})
-                    pth, pkt = HUB.store_sequence(str(d.get("name") or ""), str(d.get("description") or ""), d.get("requires"), d.get("ends"))
-                except KeyError:
-                    return self._json(404, {"error": "no such sequence"})
-                except ValueError as e:
-                    return self._json(400, {"error": str(e)})
-                return self._json(200, {"ok": True, "path": str(pth), "packet": pkt})
             if path == "/api/points":           # points to move between: set | here | enable | go | loop | stop
                 try:
                     return self._json(200, HUB.points_action(d))
@@ -1839,15 +1489,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "mirror": HUB.mirror_action(d)})
                 except (ValueError, TypeError) as e:
                     return self._json(400, {"error": str(e)})
-            if path == "/api/tune":             # the speed tuner: start | cancel | apply | clear
-                try:
-                    return self._json(200, HUB.tune_action(d))
-                except KeyError:
-                    return self._json(404, {"error": "no such sequence"})
-                except ValueError as e:
-                    return self._json(400, {"error": str(e)})
-                except RuntimeError as e:
-                    return self._json(409, {"error": str(e)})
             if path == "/api/ask":              # plain-language task: home grip first, then the best-matching sequence
                 try:
                     HUB.ask(d.get("request", ""))

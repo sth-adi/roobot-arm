@@ -1,4 +1,3 @@
-import tempfile
 import unittest
 
 from sim import sequences as S
@@ -39,34 +38,7 @@ class SequenceTest(unittest.TestCase):
         v1 = S.validate({"format": S.FORMAT, "positions": [{"x": 0, "y": 1, "z": 2, "angle": 3, "magnet": True}, {"x": 0, "y": 1, "z": 2, "angle": 3, "magnet": False}]})
         self.assertEqual([p["action"] for p in v1["poses"]], ["grab", "release"])
 
-    def test_library(self):
-        with tempfile.TemporaryDirectory() as d:
-            lib = S.Library(d)
-            self.assertEqual(lib.list(), [])
-            lib.save(S.make_sequence(SAVED, STATES, "a1", "first"))
-            self.assertEqual([s["name"] for s in lib.list()], ["a1"])
-            self.assertEqual(lib.get("a1")["count"], 6)
-            with self.assertRaises(KeyError):
-                lib.get("missing")
-            with self.assertRaises(ValueError):
-                lib.get("../x")
 
-    def test_delete_and_rename(self):
-        with tempfile.TemporaryDirectory() as d:
-            lib = S.Library(d)
-            lib.save(S.make_sequence(SAVED, STATES, "a1", "first"))
-            lib.save(S.make_sequence(SAVED, STATES, "b2", "second"))
-            lib.rename("a1", "c3")
-            self.assertEqual([s["name"] for s in lib.list()], ["b2", "c3"])
-            self.assertEqual(lib.get("c3")["name"], "c3")
-            with self.assertRaises(ValueError):
-                lib.rename("c3", "b2")
-            lib.delete("b2")
-            self.assertEqual([s["name"] for s in lib.list()], ["c3"])
-            with self.assertRaises(KeyError):
-                lib.delete("b2")
-            with self.assertRaises(ValueError):
-                lib.delete("../x")
 
 
 if __name__ == "__main__":

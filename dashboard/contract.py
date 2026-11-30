@@ -22,6 +22,7 @@ KEYS = (1, 2, 3)
 MOVE_MAX_MM = 100.0                        # same limit as dashboard/preflight.py: per command, total distance
 MAX_TEXT = 500
 MENU = ("fetch_key", "return_key", "go_home", "stop", "magnet", "status", "move_by", "ask", "plan")
+CARE = ("normal", "gentle")                          # how carefully a key is handled; gentle slows the route (routes.CARE_FACTOR)
 PLAN_MAX_STEPS = 4
 PLAN_ACTIONS = ("fetch_key", "return_key", "go_home")      # the only things a multi-part request may be made of
 # The SECOND menu: what the AI may pick when a step fails (see jobs.py). Code does the maths for each one; the AI never writes a coordinate.
@@ -64,6 +65,10 @@ def validate_action(a):
     out = {"action": act}
     if act in ("fetch_key", "return_key"):
         out["key"] = _key(a.get("key"))
+        if a.get("care") in CARE:
+            out["care"] = a["care"]
+        if isinstance(a.get("rule"), str) and a["rule"].strip():
+            out["rule"] = a["rule"].strip()[:8]
     elif act == "magnet":
         if not isinstance(a.get("on"), bool):
             raise ContractError("magnet needs on: true or false")

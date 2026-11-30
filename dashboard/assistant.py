@@ -12,10 +12,11 @@ import urllib.request
 
 try:
     import agent as AG
+    import briefing as BR
     import contract as C
     from preflight import is_stop, keyword_action, has_topic
 except ImportError:                                    # imported as dashboard.assistant
-    from dashboard import agent as AG, contract as C
+    from dashboard import agent as AG, briefing as BR, contract as C
     from dashboard.preflight import is_stop, keyword_action, has_topic
 
 WORD_KEYS = {"one": 1, "first": 1, "two": 2, "second": 2, "three": 3, "third": 3}
@@ -55,6 +56,77 @@ def find_key(request, directory):
     top = max(scores.values(), default=0)
     winners = [k for k, v in scores.items() if v == top]
     return int(winners[0]) if top > 0 and len(winners) == 1 else None
+
+
+def _personal_words(directory):
+    """{key: words} that identify a person (customer name, registration) and must never reach the AI service."""
+    out = {}
+    for k, e in (directory or {}).items():
+        ws = {w for w in re.findall(r"[a-z0-9]+", str(e.get("customer", "")).lower()) if w not in FILLER and len(w) > 1}
+        reg = str(e.get("reg", "")).lower()
+        ws |= {w for w in re.findall(r"[a-z0-9]+", reg) if len(w) > 1}
+        if reg:
+            ws.add(re.sub(r"[^a-z0-9]", "", reg))
+        out[k] = ws
+    return out
+
+
+def scrub_request(request, directory):
+    """(text safe to send to the AI, key). A customer name or registration in the request is matched HERE, on the laptop: the words are removed
+    and, when they identify one key, "(key N)" is added so the AI still knows which key is meant. Requirement AI-08: no personal data to the AI service."""
+    pw = _personal_words(directory)
+    allwords = set().union(*pw.values()) if pw else set()
+    hit_keys = set()
+    def drop(m):
+        w = m.group(0).lower()
+        for k, ws in pw.items():
+            if w in ws:
+                hit_keys.add(k)
+        return "the customer" if w in allwords else m.group(0)
+    text = re.sub(r"[A-Za-z0-9]+", drop, request)
+    joined = re.sub(r"[^a-z0-9]", "", request.lower())
+    for k, ws in pw.items():                                           # a registration typed with other spacing, e.g. "ab12cde"
+        if any(len(w) >= 6 and w in joined for w in ws):
+            hit_keys.add(k)
+            text = re.sub(r"(?i)\b" + r"\W*".join(re.escape(ch) for ch in next(w for w in ws if len(w) >= 6)) + r"\b", "the customer", text)
+    text = re.sub(r"(the customer\W*)+", "the customer ", text).strip()
+    key = int(next(iter(hit_keys))) if len(hit_keys) == 1 else None
+    if key:
+        text += " (key %d)" % key
+    return text, key
+
+
+def _care_words(request):
+    return bool(set(re.findall(r"[a-z]+", request.lower())) & {"careful", "carefully", "gentle", "gently", "slow", "slowly", "fragile", "delicate"})
+
+
+def apply_briefing(a, request=""):
+    """Code's say over the AI's handling choice. A fragile key is ALWAYS gentle (rule R2, enforced here); an unknown rule id is dropped; the person's own
+    careful/slow words (R4) are honoured even when the AI missed them. Returns the action with "overrides": [what code changed] (empty when nothing)."""
+    a = dict(a)
+    notes = []
+    if a.get("action") == "plan":
+        steps = []
+        for st in a.get("steps", []):
+            st = apply_briefing(st, request)
+            notes += st.pop("overrides", [])
+            steps.append(st)
+        a["steps"] = steps
+    elif a.get("action") in ("fetch_key", "return_key"):
+        if a.get("rule") and a["rule"] not in BR.RULES:
+            notes.append("dropped unknown rule %s" % a.pop("rule"))
+        if BR.fragile(a.get("key")) and a.get("care") != "gentle":
+            notes.append("key %s is fragile: gentle enforced (R2)" % a.get("key"))
+            a["care"], a["rule"] = "gentle", "R2"
+        elif _care_words(request) and a.get("care") != "gentle":
+            notes.append("the request asked for careful handling: gentle (R4)")
+            a["care"], a["rule"] = "gentle", "R4"
+        if a.get("care") == "gentle" and not a.get("rule"):
+            a["rule"] = "R1"
+            notes.append("no rule named: R1 assumed")
+    if notes:
+        a["overrides"] = notes
+    return a
 
 
 SPLIT = re.compile(r"\s*(?:,|;|\band then\b|\bthen\b|\bafter that\b|\bafterwards\b|\band\b|\balso\b)\s*", re.I)
@@ -193,13 +265,14 @@ def rule_recovery(report):
 def _groq(request, state, key, model, timeout=15):
     system = ("You decide what a key-fetching robot arm should do. " + AG.SCOPE + " You only choose; you never write coordinates, angles or paths. "
               'Answer ONLY with JSON: {"action": <"fetch_key" | "return_key" | "go_home" | "stop" | "magnet" | "status" | "move_by" | "ask">, '
-              '"key": <1, 2 or 3 for fetch_key/return_key>, "on": <true/false for magnet>, "dx": <mm>, "dy": <mm>, "dz": <mm>, "question": <for ask>, "reason": <short>}. '
+              '"key": <1, 2 or 3 for fetch_key/return_key>, "care": <"normal" | "gentle", for fetch_key/return_key>, "rule": <the rule id (R1-R5) that decided care>, "on": <true/false for magnet>, "dx": <mm>, "dy": <mm>, "dz": <mm>, "question": <for ask>, "reason": <short>}. '
               "If the person clearly asks for TWO OR MORE things in one request, answer {\"action\": \"plan\", \"steps\": [<2 to 4 steps, each {\"action\": \"fetch_key\"|\"return_key\"|\"go_home\", \"key\": 1-3}>]} "
               "in the order they were asked; a plan is never used for one thing. "
               "fetch_key moves a key from its box to the tray; return_key moves it from the tray back to its box. If the person did not say which key, or the request is unclear, "
               "use ask with one short question. move_by is a small nudge (at most 100 mm total) and is NEVER used to fetch or return a key. status is a question, no motion. "
-              "Key directory (which car, colour, registration and customer each key number belongs to; use it to turn a description such as a name or a car into the key number): "
-              + json.dumps(state.get("directory") or {}) + ". "
+              "Briefing: " + BR.text() + " For fetch_key and return_key always choose care and name the rule that decided it. "
+              "Key directory (which car and colour each key number belongs to; use it to turn a description into the key number. A customer is written as (key N) in the request): "
+              + json.dumps({k: {f: e.get(f, "") for f in ("car", "colour")} for k, e in (state.get("directory") or {}).items()}) + ". "
               "Arm state: " + json.dumps({k: state.get(k) for k in ("busy", "at_home", "holding", "keys")}))
     return _call(system, request, key, model, timeout)
 
@@ -211,13 +284,14 @@ def decide(request, state=None):
         return {"action": "stop", "reason": "stop word", "by": "keywords"}
     key = AG.api_key()
     err = ""
+    sent, _ = scrub_request(request, state.get("directory"))             # what the AI service is allowed to see (AI-08)
     if key:
         try:
             import urllib.error
             order = list(dict.fromkeys([m for m in [AG._good_model[0], AG.GROQ_MODEL] + AG.FALLBACK_MODELS if m]))
             for m in order:
                 try:
-                    ans, meta = _groq(request, state, key, m)
+                    ans, meta = _groq(sent, state, key, m)
                 except urllib.error.HTTPError as e:
                     err = AG._why(e)
                     if e.code in (400, 403, 404):
@@ -229,11 +303,11 @@ def decide(request, state=None):
                 except C.ContractError as e:
                     err = "Groq's answer was refused: %s" % e
                     break
-                return dict(a, by="groq", **meta)
+                return dict(apply_briefing(a, request), by="groq", sent=sent, briefing=BR.VERSION, **meta)
         except Exception as e:
             err = AG._why(e)
     else:
         err = "no GROQ_API_KEY found (environment or .env in the repository folder)"
-    d = keyword_decide(request, state.get("last_move"), state.get("directory"))
+    d = apply_briefing(keyword_decide(request, state.get("last_move"), state.get("directory")), request)
     d["ai_error"] = err
     return d

@@ -48,6 +48,7 @@ class Frontdoor:
         self.queue = []                                # the rest of a multi-part request: validated actions, run one at a time after the current job
         self._qlock = threading.Lock()
         self.last_move = None
+        self.ai_log = []                               # recent AI decisions (see _log_decision)
 
     # ---- the page's requests ----
     def request(self, payload):
@@ -70,9 +71,27 @@ class Frontdoor:
                 return self._answer_pending(rid, self.pending["token"], False)
         d = self.decide(text, self._state())
         by = d.pop("by", "keywords")
-        for k in ("ai_error", "model", "ms", "raw"):
+        self._log_decision(text, d, by)
+        for k in ("ai_error", "model", "ms", "raw", "overrides", "sent", "briefing"):
             d.pop(k, None)
         return self._dispatch(rid, d, by, text, confirm=self.confirm_text)
+
+    def _log_decision(self, text, d, by):
+        """Every AI decision, with what the AI was shown and what code changed: the evidence that the AI decides things and that code checks it.
+        The request is stored as the AI service saw it (no customer name or registration)."""
+        try:
+            sent = d.get("sent") or AS.scrub_request(text, self.store.get_directory())[0]
+        except Exception:
+            sent = ""
+        entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "request": sent, "by": by, "model": d.get("model"), "ms": d.get("ms"),
+                 "briefing": d.get("briefing"), "action": {k: v for k, v in d.items() if k in ("action", "key", "care", "rule", "steps", "on", "question")},
+                 "reason": d.get("reason"), "code_changed": d.get("overrides") or [], "ai_error": d.get("ai_error")}
+        self.ai_log.append(entry)
+        del self.ai_log[:-200]
+
+    def decisions(self):
+        """The latest AI decisions, newest last (GET /arm/ailog)."""
+        return {"ok": True, "decisions": list(self.ai_log)}
 
     def job(self):
         """The latest job_status packet (or None before the first job)."""
@@ -131,6 +150,8 @@ class Frontdoor:
 
     def _describe(self, a):
         text = {"fetch_key": "Fetch key %s", "return_key": "Return key %s"}.get(a["action"], "").replace("%s", str(a.get("key", ""))) or J.JobRunner._describe(a)
+        if a.get("care") == "gentle" and a["action"] in ("fetch_key", "return_key"):
+            text += " gently" + (" (rule %s)" % a["rule"] if a.get("rule") else "")
         if a["action"] in ("fetch_key", "return_key"):                       # say which car that is, so a wrong guess is caught at the confirmation
             e = self.store.get_directory().get(str(a.get("key")), {})
             label = " ".join(x for x in (e.get("colour"), e.get("car")) if x) + (", " + e["reg"] if e.get("reg") else "") + (" (" + e["customer"] + ")" if e.get("customer") else "")
@@ -407,6 +428,8 @@ def handle_http(front, method, path, body=b""):
         return (200, j) if j else (404, {"error": "no job yet"})
     if (method, route) == ("GET", "/led"):
         return 200, led_signal(front.job(), getattr(front, "needs_check", False))
+    if (method, route) == ("GET", "/ailog"):
+        return 200, front.decisions()
     if (method, route) == ("GET", "/state"):
         return 200, front.state()
     if (method, route) == ("GET", "/boxes"):

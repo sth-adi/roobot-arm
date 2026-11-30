@@ -101,7 +101,8 @@ class JobRunner:
 
     @staticmethod
     def _describe(a):
-        return {"fetch_key": "Fetch key %s" % a.get("key"), "return_key": "Return key %s" % a.get("key"), "go_home": "Go home",
+        return {"fetch_key": "Fetch key %s%s" % (a.get("key"), " gently" if a.get("care") == "gentle" else ""),
+                "return_key": "Return key %s%s" % (a.get("key"), " gently" if a.get("care") == "gentle" else ""), "go_home": "Go home",
                 "move_by": "Nudge the arm", "magnet": "Magnet %s" % ("on" if a.get("on") else "off")}[a["action"]]
 
     # ---- the work ----
@@ -118,9 +119,9 @@ class JobRunner:
             raise R.RouteError("NO_POSITION", "The arm's position is not known", "", "Wait for the arm's first position report.")
         kind = a["action"]
         if kind == "fetch_key":
-            return R.fetch_route(self.store, a["key"], pose, self.limits), "box %s" % a["key"]
+            return R.fetch_route(self.store, a["key"], pose, self.limits, a.get("care", "normal")), "box %s" % a["key"]
         if kind == "return_key":
-            return R.return_route(self.store, a["key"], pose, self.limits), "box %s" % a["key"]
+            return R.return_route(self.store, a["key"], pose, self.limits, a.get("care", "normal")), "box %s" % a["key"]
         if kind == "go_home":
             return R.home_route(self.store, pose, self.limits), None
         if kind == "move_by":

@@ -135,7 +135,10 @@ def _start(start):
         raise RouteError("NO_POSITION", "The arm's position is not known", "", "Send the arm home first, or wait for its first position report.")
 
 
-def _route(store, key_or_none, direction, start, limits):
+CARE_FACTOR = {"normal": 1.0, "gentle": 0.6}             # what the AI may choose between; code owns the numbers
+
+
+def _route(store, key_or_none, direction, start, limits, care="normal"):
     c = store.constants()
     try:
         if direction == "fetch":
@@ -146,7 +149,7 @@ def _route(store, key_or_none, direction, start, limits):
             pick_name, drop_name = "tray", "box %s" % key_or_none
     except B.StoreError as e:
         raise RouteError(e.code, e.title, e.detail, e.hint)
-    st, ang, v, hz = _start(start), c["approach_pitch_deg"], c["speed_mm_s"], c["hover_mm"]
+    st, ang, v, hz = _start(start), c["approach_pitch_deg"], max(1.0, c["speed_mm_s"] * CARE_FACTOR.get(care, 1.0)), c["hover_mm"]
     tz = travel_height(store, st["z"])
     home = store.home()
     rows = [
@@ -167,12 +170,12 @@ def _route(store, key_or_none, direction, start, limits):
     return _finish(store, steps, st, owners, limits)
 
 
-def fetch_route(store, key, start, limits=None):
-    return _route(store, key, "fetch", start, limits)
+def fetch_route(store, key, start, limits=None, care="normal"):
+    return _route(store, key, "fetch", start, limits, care)
 
 
-def return_route(store, key, start, limits=None):
-    return _route(store, key, "return", start, limits)
+def return_route(store, key, start, limits=None, care="normal"):
+    return _route(store, key, "return", start, limits, care)
 
 
 def lift_route(store, start, limits=None):

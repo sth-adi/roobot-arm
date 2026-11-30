@@ -105,7 +105,7 @@ class Decide(unittest.TestCase):
                 d = AS.decide("put key 1 back")
             if isinstance(answer, dict) and answer.get("action") == "fetch_key" and answer.get("key") == 2:
                 self.assertEqual(d["by"], "groq")                                         # extra coordinate fields are dropped, the action is fine
-                self.assertEqual(set(d) - {"by", "model", "ms", "raw"}, {"action", "key"})
+                self.assertEqual(set(d) - {"by", "model", "ms", "raw", "sent", "briefing"}, {"action", "key"})
             else:
                 self.assertEqual((d["action"], d["key"], d["by"]), ("return_key", 1, "keywords"), answer)
                 self.assertTrue(d["ai_error"])

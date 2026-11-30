@@ -512,3 +512,68 @@ class UncertainFaultTest(unittest.TestCase):
         self.assertTrue(f.teach({"action": "recover"})["ok"])
         f.runner.wait()
         self.assertFalse(f.state()["needs_check"])
+
+
+class AiRoleTest(unittest.TestCase):
+    """The AI decides how carefully to handle a key from a briefing; code checks it, and the AI never sees a customer's name."""
+
+    def test_personal_data_never_reaches_the_ai(self):
+        import boxes as B
+        text, key = AS.scrub_request("Hi, I am Smith, plate AB12CDE, I want my car", B.DEFAULT_DIRECTORY)
+        self.assertEqual(key, 1)
+        for secret in ("smith", "ab12", "cde"):
+            self.assertNotIn(secret, text.lower())
+        self.assertIn("(key 1)", text)
+
+    def test_the_ai_prompt_has_no_customer_or_registration(self):
+        import json
+        import boxes as B
+        sent = {}
+        orig = AS._call
+        AS._call = lambda system, user, key, model, timeout=15: (sent.update(system=system, user=user), ({"action": "fetch_key", "key": 2, "care": "normal", "rule": "R5"}, {"model": "m", "ms": 1, "raw": ""}))[1]
+        orig_key = AS.AG.api_key
+        AS.AG.api_key = lambda: "k"
+        try:
+            d = AS.decide("get Jones's car", {"directory": B.DEFAULT_DIRECTORY})
+        finally:
+            AS._call, AS.AG.api_key = orig, orig_key
+        blob = (sent["system"] + sent["user"]).lower()
+        for secret in ("jones", "smith", "patel", "fg34", "ab12 cde", "kl56"):
+            self.assertNotIn(secret, blob)
+        self.assertEqual(d["by"], "groq")
+        self.assertEqual(d["key"], 2)
+
+    def test_code_enforces_gentle_for_a_fragile_key(self):
+        a = AS.apply_briefing({"action": "fetch_key", "key": 1, "care": "normal", "rule": "R5"})
+        self.assertEqual((a["care"], a["rule"]), ("gentle", "R2"))
+        self.assertTrue(a["overrides"])
+        b = AS.apply_briefing({"action": "fetch_key", "key": 2, "care": "normal", "rule": "R5"})
+        self.assertEqual(b["care"], "normal")
+        self.assertNotIn("overrides", b)
+
+    def test_unknown_rule_dropped_and_careful_words_honoured(self):
+        a = AS.apply_briefing({"action": "fetch_key", "key": 2, "care": "normal", "rule": "R99"}, "get key 2 slowly please")
+        self.assertEqual((a["care"], a["rule"]), ("gentle", "R4"))
+        self.assertTrue(any("R99" in n for n in a["overrides"]))
+
+    def test_gentle_makes_the_route_slower(self):
+        import routes as R
+        import virtual as V
+        store = V.demo_store()
+        start = {"x": 0.0, "y": 250.0, "z": 250.0, "angle": 0.0}
+        fast = R.fetch_route(store, 2, start)
+        slow = R.fetch_route(store, 2, start, care="gentle")
+        self.assertGreater(slow["seconds"], fast["seconds"])
+        self.assertLess(max(s["speed"] for s in slow["steps"]), max(s["speed"] for s in fast["steps"]))
+
+    def test_decision_log_and_endpoint(self):
+        import virtual as V
+        arm = V.VirtualArm()
+        f = I.Frontdoor(V.demo_store(), arm, arm.get_pose)
+        f.request({"v": 1, "id": "a", "text": "fetch the focus for Smith gently"})
+        code, out = I.handle_http(f, "GET", "/ailog")
+        self.assertEqual(code, 200)
+        e = out["decisions"][-1]
+        self.assertNotIn("smith", e["request"].lower())
+        self.assertEqual(e["action"]["care"], "gentle")
+        self.assertTrue(e["code_changed"])

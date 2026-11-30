@@ -77,7 +77,7 @@ def _quintic(t):
     return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
 
 
-def plan(start, end, limits=None, speed_mm_s=30.0, max_joint_dps=30.0, rate_hz=50.0, max_step_deg=3.0, live=False, chunk_s=0.25):
+def plan(start, end, limits=None, speed_mm_s=30.0, max_joint_dps=60.0, rate_hz=50.0, max_step_deg=3.0, live=False, chunk_s=0.25):
     """start, end: (x, y, z, pitch_radians) in mm. Returns {"lines": [...], "duration": s, "peak_joint_dps": float, "steps": n}.
     No movement (start == end) returns lines == []. Raises PlanError for anything unsafe. Every number it uses is checked first.
 

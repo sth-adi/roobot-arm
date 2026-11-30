@@ -82,6 +82,7 @@
         .teach-row { display: flex; gap: 8px; align-items: center; }
         .teach-row select { flex: 1; width: auto; }
         .teach-row button { flex: 1; }
+        .teach-row input[type=text] { flex: 1; min-width: 0; width: auto; box-sizing: border-box; padding: 8px; }
         #savedTable { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 15px; }
         #savedTable td { padding: 5px 4px; border-bottom: 1px solid #e2e8f0; }
         #savedTable .ok { color: #15803d; font-weight: 600; }
@@ -520,7 +521,8 @@
             rows.push(["Box " + k, saved, "Key " + k + " is " + (((r.keys || {})[k]) || "unknown")]);
         }
         rows.push(["Tray", r.tray && r.tray.taught !== false ? r.tray : null, ""]);
-        rows.push(["Home", r.home && typeof r.home.x === "number" ? r.home : null, ""]);
+        const home = Array.isArray(r.home) ? { x: r.home[0], y: r.home[1], z: r.home[2] } : r.home;
+        rows.push(["Home", home && typeof home.x === "number" ? home : null, ""]);
         document.getElementById("savedTable").innerHTML = rows.map(function (row) {
             return "<tr><td>" + row[0] + "</td><td class='" + (row[1] ? "ok" : "no") + "'>" + (row[1] ? "Saved " + fmtPlace(row[1]) : "Not saved") + "</td><td class='muted'>" + row[2] + "</td></tr>";
         }).join("");

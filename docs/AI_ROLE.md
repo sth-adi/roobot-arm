@@ -11,7 +11,7 @@ The brief (section 4) asks for an AI assistant that is part of the solution and 
 - All motion maths, reach, no-go checks and limits.
 - A fragile key is always gentle (rule R2), whatever the AI says. An unknown rule is dropped. Careful/slow words from the person are honoured (R4).
 - Stop, and every fault where the real position is unknown: no AI, nothing moves until a person checks (Recover / It's at home).
-- Customer names and registrations are matched on the laptop and replaced by "(key N)" before the AI service is called (requirement AI-08).
+- Customer names and registrations are matched on the laptop and replaced by "(key N)" before the AI service is called.
 
 **Evidence:** `GET /arm/ailog` lists every AI decision: the request as the AI saw it, model, latency, the choice (key, care, rule, plan), and anything code changed. Use it for the design and V&V sections.
 

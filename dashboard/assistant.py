@@ -73,7 +73,7 @@ def _personal_words(directory):
 
 def scrub_request(request, directory):
     """(text safe to send to the AI, key). A customer name or registration in the request is matched HERE, on the laptop: the words are removed
-    and, when they identify one key, "(key N)" is added so the AI still knows which key is meant. Requirement AI-08: no personal data to the AI service."""
+    and, when they identify one key, "(key N)" is added so the AI still knows which key is meant."""
     pw = _personal_words(directory)
     allwords = set().union(*pw.values()) if pw else set()
     hit_keys = set()
@@ -284,7 +284,7 @@ def decide(request, state=None):
         return {"action": "stop", "reason": "stop word", "by": "keywords"}
     key = AG.api_key()
     err = ""
-    sent, _ = scrub_request(request, state.get("directory"))             # what the AI service is allowed to see (AI-08)
+    sent, _ = scrub_request(request, state.get("directory"))             # what the AI service is allowed to see
     if key:
         try:
             import urllib.error

@@ -1,4 +1,4 @@
-"""The sender: how the high-level logic gets a list of steps to the low-level side (Sam's exe, or the hub's virtual arm) and waits until
+"""The sender: how the high-level logic gets a list of steps to the low-level side (Sam's exe) and waits until
 each is done.
 
 A step is a pose dict {"x", "y", "z", "angle" (degrees), optional "speed" (mm/s), optional "action": "grab" | "release"}.
@@ -12,10 +12,7 @@ JsonSender  the JSON hand-over in the architecture sketch. PLACEHOLDER: Sam has 
             POST <url>/stop {} -> {}
 ExeSender   Sam's exe: one run per step. His three inputs (the instructions JSON, the baud rate and the port) go on his STANDARD INPUT; the JSON we send is his "start point and
             end point" form (StartPoint / EndPoint {x, y, z, toolDegrees}, speed, SamplesPerMM, Tool; AngleLimits only if set). A "twin" (a virtual arm) runs the same
-            steps alongside so the dashboard can show what the AI is doing (server.py --ai exe; the hub copies the twin's pose onto its viewer).
-HubSender   the same three calls, but to the dashboard hub (dashboard/hub.py: /api/step, /api/step/status, /api/step/stop). The hub's virtual arm is the
-            brain, so the end-user page and the dashboard move the same virtual arm.
-            hub_pose(url) gives the front door the arm's pose from the same place.
+            steps alongside, and it is where the arm's position comes from (server.py --ai exe).
 
 (There used to be a SamSender here that drove the real arm through Sam's HTTP backend - removed: nothing talks to that backend any more. BackendError lives here, not in a "backend_client" module, because every sender raises it, not just that one did.)
 """
@@ -155,27 +152,6 @@ class JsonSender:
             if state == "idle" and st.get("step", n) >= n:
                 return
         raise BackendError("NOT_REACHED", "The step did not finish in time", "Step %d was not done within %.0f s." % (n, self.step_timeout), "")
-
-
-class HubSender(JsonSender):
-    """Steps go to the dashboard hub, whose virtual arm runs them (it never moves the real arm). url: e.g. http://127.0.0.1:8765."""
-    PATHS = ("/api/step", "/api/step/status", "/api/step/stop")
-
-    def __init__(self, url, http=None, **kw):
-        super().__init__(url, http=http or _urllib_http(url, kw.pop("timeout", 3.0), {"X-Hub": "1"}), **kw)
-
-
-def hub_pose(url, timeout=1.5, http=None):
-    """A get_pose() for the front door: the hub's virtual arm tip {"x","y","z","angle"}, or None when the hub is not reachable."""
-    call = http or _urllib_http(url, timeout, {"X-Hub": "1"})
-
-    def get_pose():
-        try:
-            p = (call("GET", "/api/state") or {}).get("pose")
-        except BackendError:
-            return None
-        return {k: p[k] for k in ("x", "y", "z", "angle")} if isinstance(p, dict) and all(isinstance(p.get(k), (int, float)) for k in ("x", "y", "z", "angle")) else None
-    return get_pose
 
 
 class ExeSender:

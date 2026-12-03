@@ -44,11 +44,10 @@ dispatched directly and never calls the AI. The "/arm/" prefix names that shared
                      tip is now (or x,y,z) | {"action":"home"} | {"action":"constant","name","value"} | {"action":"key","which":1|2|3,"where":"box"|"tray"|"unknown"}
                      corrects where a key is believed to be | {"action":"preview","kind":"fetch"|"return","key":n} shows the route and its time without
                      moving | {"action":"list"}      GET /arm/boxes   what is saved, where each key is, and what is still missing
-  --ai hub (what launch.py uses) runs every step on the dashboard hub's virtual arm (--hub-url, default http://127.0.0.1:8765), the same arm the dashboard
-  moves. Positions are saved in
-  .boxes.json. --ai virtual moves a pretend arm of its own only (demo layout, nothing real can move); --ai off disables the routes.
+  --ai train (what launch.py uses) lets the controller move a virtual arm so points can be taught; "Save here" stores that pose in .boxes.json and
+  the real arm never moves. --ai exe drives the real arm through Sam's exe. --ai virtual is a pretend arm with a demo layout; --ai off disables the routes.
 
-Run:  python server.py [--host 0.0.0.0] [--port 8000] [--forward-url http://host:port/path] [--ai exe|hub|virtual|off] [--hub-url http://127.0.0.1:8765]
+Run:  python server.py [--host 0.0.0.0] [--port 8000] [--forward-url http://host:port/path] [--ai exe|train|virtual|off]
 """
 import argparse
 import hashlib
@@ -256,9 +255,9 @@ def _forward_once(last_count, neutral_sent):
     return last_count, neutral_sent
 
 
-def make_front(mode, hub_url="http://127.0.0.1:8765", exe=None):
-    """Build the arm's front door. hub: steps run on the dashboard hub's virtual arm, boxes are saved
-    in .boxes.json. virtual: a pretend arm and a demo layout of boxes (nothing real can move). Returns None for 'off'."""
+def make_front(mode, exe=None):
+    """Build the arm's front door. exe: Sam's exe drives the real arm. train: the controller moves a virtual arm and "Save here" stores
+    its pose in .boxes.json (the real arm never moves). virtual: a pretend arm and a demo layout of boxes. Returns None for 'off'."""
     if mode == "off":
         return None
     sys.path.insert(0, os.path.join(ROOT, "dashboard"))
@@ -267,14 +266,22 @@ def make_front(mode, hub_url="http://127.0.0.1:8765", exe=None):
         import boxes
         import lowlevel
         import virtual
-        twin = virtual.VirtualArm()                  # shown on the dashboard (the hub copies its pose); also where the arm's position comes from
+        twin = virtual.VirtualArm()                  # shown on the dashboard; also where the arm's position comes from
         exe = exe or {}
         sender = lowlevel.ExeSender(exe["cmd"], twin.get_pose, twin=twin, baud=exe.get("baud", 115200), port=exe.get("port", ""))
         return interface.Frontdoor(boxes.Store(), sender, twin.get_pose)
-    if mode == "hub":
+    if mode == "train":
         import boxes
-        import lowlevel
-        return interface.Frontdoor(boxes.Store(), lowlevel.HubSender(hub_url), lowlevel.hub_pose(hub_url))
+        import trainer
+        import virtual
+        arm = virtual.VirtualArm()
+        door = interface.Frontdoor(boxes.Store(), arm, arm.get_pose)
+        def packet():
+            with _lock:
+                d, t = _state["data"], _state["received_at"]
+            return (d, time.time() - t) if d is not None and t else (None, 1e9)
+        trainer.Trainer(arm, door.runner.busy, packet).start()
+        return door
     import virtual
     arm = virtual.VirtualArm()
     return interface.Frontdoor(virtual.demo_store(), arm, arm.get_pose)
@@ -285,11 +292,11 @@ def _door(method, path, body=b""):
     only the latter ever reaches the AI (see interface.Frontdoor), so this is not "ask the AI", it's "ask the arm"."""
     door = _front["door"]
     if door is None:
-        return 503, {"error": "the arm's front door is not running (start the server with --ai hub or --ai virtual)"}
+        return 503, {"error": "the arm's front door is not running (start the server with --ai train or --ai virtual)"}
     import interface
     code, out = interface.handle_http(door, method, path[len("/arm"):] or "/", body)
     if path.split("?")[0] == "/arm/state" and code == 200 and isinstance(out, dict):
-        out = dict(out, sender=_front["mode"])        # the hub looks at this: with "hub" the pose is the hub's own arm, nothing to copy over
+        out = dict(out, sender=_front["mode"])        # which kind of arm is behind the door
     return code, out
 
 
@@ -515,22 +522,20 @@ def main():
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--forward-url", default=os.environ.get("FORWARD_URL"),
                    help="also POST each received state to this URL (env: FORWARD_URL)")
-    p.add_argument("--ai", choices=("exe", "hub", "virtual", "off"), default="virtual",
-                   help="the arm's front door: exe = drive the real arm through Sam's exe (a virtual twin runs beside it for the dashboard), hub = run steps on the dashboard "
-                        "hub's arm, virtual = a pretend arm (default), off = disabled")
+    p.add_argument("--ai", choices=("exe", "train", "virtual", "off"), default="virtual",
+                   help="the arm's front door: exe = drive the real arm through Sam's exe (a virtual twin runs beside it for the dashboard), train = the controller moves a virtual arm for teaching points, virtual = a pretend arm (default), off = disabled")
     p.add_argument("--exe", help="path to Sam's exe, for --ai exe (env: ARM_EXE)", default=os.environ.get("ARM_EXE"))
     p.add_argument("--exe-port", default=os.environ.get("ARM_PORT", ""), help="the board's COM port, passed to the exe")
     p.add_argument("--exe-baud", type=int, default=115200, help="baud rate passed to the exe")
     p.add_argument("--exe-args", default="", help="extra arguments after the exe's path (Sam's V2 takes none: the JSON, baud and port go on its standard input); {json_file}, {json}, {baud}, {port} are filled in")
-    p.add_argument("--hub-url", default=os.environ.get("HUB_URL", "http://127.0.0.1:8765"), help="the dashboard hub, for --ai hub (env: HUB_URL)")
     args = p.parse_args()
     exe_opts = None
     if args.ai == "exe":
         if not args.exe:
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
         exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud}
-    _front["door"], _front["mode"] = make_front(args.ai, args.hub_url, exe_opts), args.ai
-    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for the dashboard" % (args.exe, args.exe_port or "?", args.exe_baud), "hub": "the dashboard hub's arm at %s" % args.hub_url,
+    _front["door"], _front["mode"] = make_front(args.ai, exe_opts), args.ai
+    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for its pose" % (args.exe, args.exe_port or "?", args.exe_baud), "train": "training: the controller moves a virtual arm (the real arm never moves)",
                                     "virtual": "virtual arm (nothing real can move)", "off": "off"}[args.ai])
     if args.forward_url:
         _fwd["url"] = args.forward_url

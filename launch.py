@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""One tap: starts the input server and the dashboard hub, then opens the robot viewer.
+"""One tap: starts the input server (it also serves the user page) and opens it.
 
-    python launch.py              # server + hub, opens the browser, phone link printed
-    python launch.py --local-only # do not let other devices (a phone) connect
-    python launch.py --no-open    # do not open a browser
+    python launch.py                  # training mode: the controller moves a virtual arm, "Save here" stores points
+    python launch.py --exe PATH       # real arm through Sam's exe (jobs only; the controller does not move the arm)
+    python launch.py --fake-exe       # the same with a stand-in exe, nothing real moves
+    python launch.py --controller     # also open the controller window (Xbox/PS5 pad) for training
+    python launch.py --local-only     # do not let other devices (a phone) connect
+    python launch.py --no-open        # do not open a browser
 
-On a phone on the same WiFi: open the "On your phone" link once, then use Share > Add to Home Screen (iPhone) or
-the browser menu > Install app (Android). After that the icon opens the hub in one tap while this is running.
 The first time, Windows asks to allow Python through the firewall: allow it on private networks.
-Output always starts SAFE; nothing moves the real arm until you press ARM in the dashboard.
 """
 import argparse
+import hashlib
+import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -19,8 +22,6 @@ import urllib.request
 import webbrowser
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(ROOT, "dashboard"))
-from stamp import code_stamp  # noqa: E402
 
 
 def up(url, timeout=0.6):
@@ -34,42 +35,31 @@ def up(url, timeout=0.6):
 def server_build(server_url):
     """The build id of an input server that is already running: None if none, "unknown" if it is too old to say."""
     try:
-        import json
         return json.loads(urllib.request.urlopen(server_url + "/health", timeout=1.5).read()).get("build") or "unknown"
     except Exception:
         return None if not up(server_url + "/state") else "unknown"
 
 
 def current_server_build():
-    import hashlib
     return hashlib.sha1(("server:%d" % os.stat(os.path.join(ROOT, "server.py")).st_size).encode()).hexdigest()[:7]
 
 
-def hub_build(hub_url):
-    """The build id of a hub that is already running, None if there is none (or it is too old to say)."""
+def lan_ip():
     try:
-        import json
-        return json.loads(urllib.request.urlopen(hub_url + "/api/status", timeout=1.5).read()).get("build") or "unknown"
-    except Exception:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
         return None
-
-
-def hub_phone_url(hub_url):
-    try:
-        import json
-        j = json.loads(urllib.request.urlopen(hub_url + "/api/status", timeout=1.5).read())
-        return j.get("phone_url"), j.get("phone_url_https")
-    except Exception:
-        return None, None
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--local-only", action="store_true", help="do not accept connections from other devices")
     ap.add_argument("--no-open", action="store_true")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--controller", action="store_true", help="also start the controller window (controller_gui.py) that sends the pad's sticks to the server")
     ap.add_argument("--server-port", type=int, default=8000)
-    ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path; the dashboard then shows a virtual twin of what it does")
+    ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path")
     ap.add_argument("--fake-exe", action="store_true", help="use tools/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
     ap.add_argument("--exe-port", default="", help="the board's COM port, passed to the exe")
     ap.add_argument("--exe-baud", type=int, default=115200)
@@ -78,10 +68,8 @@ def main():
     if a.fake_exe and not a.exe:
         a.exe, a.exe_args = sys.executable, '"%s"' % os.path.join(ROOT, "tools", "fake_sam_exe.py")
         a.exe_port = a.exe_port or "FAKE"
-    py = sys.executable
-    kids = []
     server_url = "http://127.0.0.1:%d" % a.server_port
-    hub_url = "http://127.0.0.1:%d" % a.port
+    proc, gui = None, None
     try:
         running = server_build(server_url)
         if running is not None and running != current_server_build():
@@ -100,71 +88,41 @@ def main():
         if up(server_url + "/health") or up(server_url + "/state"):
             print("input server already running on :%d" % a.server_port)
         else:
-            if a.exe:                                   # Sam's exe route: it holds the COM port, so the hub must not
-                server_cmd = [py, os.path.join(ROOT, "server.py"), "--port", str(a.server_port), "--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
+            cmd = [sys.executable, os.path.join(ROOT, "server.py"), "--port", str(a.server_port)]
+            if a.local_only:
+                cmd += ["--host", "127.0.0.1"]
+            if a.exe:
+                cmd += ["--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
             else:
-                server_cmd = [py, os.path.join(ROOT, "server.py"), "--port", str(a.server_port), "--ai", "hub", "--hub-url", hub_url]
-            kids.append(subprocess.Popen(server_cmd, cwd=ROOT))
-            for _ in range(30):
+                cmd += ["--ai", "train"]
+            proc = subprocess.Popen(cmd, cwd=ROOT)
+            for _ in range(50):
                 if up(server_url + "/health"):
                     break
                 time.sleep(0.2)
-        old = hub_build(hub_url)
-        if old is not None and old != code_stamp():
-            print("an older hub is running (build %s, files are %s): replacing it" % (old, code_stamp()))
-            try:
-                urllib.request.urlopen(urllib.request.Request(hub_url + "/api/shutdown", data=b"{}", method="POST", headers={"X-Hub": "1"}), timeout=3).read()
-            except Exception:
-                pass
-            for _ in range(30):
-                if not up(hub_url + "/api/status"):
-                    break
-                time.sleep(0.2)
             else:
-                print("could not stop the old hub: close its window (or end its python process) and run this again")
-                return
-        if up(hub_url + "/api/status"):
-            print("hub already running: opening it")
-        else:
-            cmd = [py, os.path.join(ROOT, "dashboard", "hub.py"), "--no-open", "--port", str(a.port), "--server", server_url]
-            if not a.local_only:
-                cmd.append("--lan")
-            kids.append(subprocess.Popen(cmd, cwd=ROOT))
-            for _ in range(50):
-                if up(hub_url + "/api/status"):
-                    break
-                time.sleep(0.2)
-            else:
-                raise SystemExit("the hub did not start")
-        phone, phone_https = hub_phone_url(hub_url)
-        if phone:
-            shown = ["PHONE LINK (same WiFi):", phone]
-            if phone_https:
-                shown += ["", "PHONE LINK with the microphone (HTTPS: accept the certificate warning once):", phone_https]
-            bar = "=" * (max(len(l) for l in shown) + 4)
-            print("\n" + bar + "\n" + "\n".join("  " + l for l in shown) + "\n" + bar + "\n")
-            try:
-                with open(os.path.join(ROOT, "phone_link.txt"), "w") as f:
-                    f.write(phone + "\n" + ((phone_https + "\n") if phone_https else ""))
-            except OSError:
-                pass
+                raise SystemExit("the input server did not start")
+        ip = None if a.local_only else lan_ip()
+        if ip:
+            print("On your phone (same WiFi): http://%s:%d" % (ip, a.server_port))
+        if a.controller:
+            gui = subprocess.Popen([sys.executable, os.path.join(ROOT, "controller_gui.py"), "--url", server_url + "/input"], cwd=ROOT)
         if not a.no_open:
-            webbrowser.open(hub_url + "/#/arm")
-        if kids:
-            print("Running. Close this window or press Ctrl+C to stop everything.")
-            while all(k.poll() is None for k in kids):
+            webbrowser.open(server_url + "/")
+        if proc:
+            print("Running. Close this window or press Ctrl+C to stop.")
+            while proc.poll() is None:
                 time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
-        for k in kids:
-            if k.poll() is None:
+        for k in (gui, proc):
+            if k and k.poll() is None:
                 k.terminate()
-        for k in kids:
-            try:
-                k.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                k.kill()
+                try:
+                    k.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    k.kill()
 
 
 if __name__ == "__main__":

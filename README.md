@@ -26,8 +26,7 @@ Then open **http://127.0.0.1:8000**. By hand: `python launch.py [--exe PATH --ex
 | `src/ai/` | `assistant.py` + `agent.py` + `briefing.py` the AI and its keyword fallback, `preflight.py` scope and stop checks |
 | `src/high_level_logic/` | `interface.py` front door, `contract.py` message shapes, `routes.py` route generator, `planner.py` safety checks, `jobs.py` job runner and recovery, `trainer.py` training, `virtual.py` pretend arm |
 | `src/key_database/` | `boxes.py` saved coordinates (stored in `.boxes.json`) |
-| `src/low_level/` | `lowlevel.py` `ExeSender`, `sam_exe/` Sam's exe, `fake_sam_exe.py` stand-in with the same stdin interface |
-| `tests/` | `python -m pytest -q tests` |
+| `src/low_level/` | `lowlevel.py` `ExeSender`, `sam_exe/` Sam's exe, `firmware/sam/` his source (reference), `fake_sam_exe.py` stand-in with the same stdin interface |
 | `docs/` | SysML diagram, `AI_ROLE.md` what the AI may decide, `LED_INTEGRATION.md` how Theo's Raspberry Pi reads the lamps (`GET /arm/led`) |
 
 ## Notes

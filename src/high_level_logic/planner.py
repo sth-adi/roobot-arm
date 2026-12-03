@@ -1,4 +1,4 @@
-"""A safer move planner for the arm: the same inverse kinematics as Sam's backend, the same
+"""A safer move planner for the arm: the same inverse kinematics as Sam's backend (firmware/sam/backend/motion/kinematics.py), the same
 straight line, the same packet format ("time_ms/j1/j2/j3/j4", degrees), but checked before anything moves.
 
 What it adds to Sam's CompileAnglePacket:

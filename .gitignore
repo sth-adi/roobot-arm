@@ -22,3 +22,6 @@ tuning/
 
 # Sam's exe built for this PC (a binary, not source)
 src/low_level/arm_exe/
+
+# tests stay on the developer machine, not in the repo
+tests/

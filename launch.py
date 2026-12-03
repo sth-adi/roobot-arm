@@ -42,7 +42,7 @@ def server_build(server_url):
 
 
 def current_server_build():
-    return hashlib.sha1(("server:%d" % os.stat(os.path.join(ROOT, "server.py")).st_size).encode()).hexdigest()[:7]
+    return hashlib.sha1(("server:%d" % os.stat(os.path.join(ROOT, "src", "user_interface", "server.py")).st_size).encode()).hexdigest()[:7]
 
 
 def lan_ip():
@@ -61,7 +61,7 @@ def main():
     ap.add_argument("--controller", action="store_true", help="also start the controller window (controller_gui.py) instead of using the browser's game pad support")
     ap.add_argument("--server-port", type=int, default=8000)
     ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path")
-    ap.add_argument("--fake-exe", action="store_true", help="use tools/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
+    ap.add_argument("--fake-exe", action="store_true", help="use src/low_level/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
     ap.add_argument("--exe-port", default="", help="the board's COM port, passed to the exe")
     ap.add_argument("--exe-baud", type=int, default=115200)
     ap.add_argument("--exe-args", default="", help="extra arguments after the exe's path (Sam's V2 takes none: the JSON, baud and port go on its standard input)")
@@ -69,7 +69,7 @@ def main():
     if a.exe:
         a.exe = os.path.abspath(a.exe)                  # Windows cannot start a relative path written with forward slashes
     if a.fake_exe and not a.exe:
-        a.exe, a.exe_args = sys.executable, '"%s"' % os.path.join(ROOT, "tools", "fake_sam_exe.py")
+        a.exe, a.exe_args = sys.executable, '"%s"' % os.path.join(ROOT, "src", "low_level", "fake_sam_exe.py")
         a.exe_port = a.exe_port or "FAKE"
     server_url = "http://127.0.0.1:%d" % a.server_port
     proc, gui = None, None
@@ -91,7 +91,7 @@ def main():
         if up(server_url + "/health") or up(server_url + "/state"):
             print("input server already running on :%d" % a.server_port)
         else:
-            cmd = [sys.executable, os.path.join(ROOT, "server.py"), "--port", str(a.server_port)]
+            cmd = [sys.executable, os.path.join(ROOT, "src", "user_interface", "server.py"), "--port", str(a.server_port)]
             if a.local_only:
                 cmd += ["--host", "127.0.0.1"]
             if a.exe:
@@ -109,7 +109,7 @@ def main():
         if ip:
             print("On your phone (same WiFi): http://%s:%d" % (ip, a.server_port))
         if a.controller:
-            gui = subprocess.Popen([sys.executable, os.path.join(ROOT, "controller_gui.py"), "--url", server_url + "/input"], cwd=ROOT)
+            gui = subprocess.Popen([sys.executable, os.path.join(ROOT, "src", "controller", "controller_gui.py"), "--url", server_url + "/input"], cwd=ROOT)
         if not a.no_open:
             webbrowser.open(server_url + "/")
         if proc:

@@ -13,8 +13,6 @@ __pycache__/
 phone_link.txt
 sequences/
 
-dashboard/studio/node_modules/
-
 # firmware swap cache (built binaries, generated secrets)
 .fwbuild/
 tuning/
@@ -23,4 +21,4 @@ tuning/
 .backend/
 
 # Sam's exe built for this PC (a binary, not source)
-tools/arm_exe/
+src/low_level/arm_exe/

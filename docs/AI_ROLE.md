@@ -2,7 +2,7 @@
 
 The brief (section 4) asks for an AI assistant that is part of the solution and acts as decision-making support. This is where the line is.
 
-**The AI decides** (from a written briefing, `dashboard/briefing.py`: the desk, the key types, five rules R1-R5, the standards the team has listed):
+**The AI decides** (from a written briefing, `src/ai/briefing.py`: the desk, the key types, five rules R1-R5, the standards the team has listed):
 1. What the person means: free text, a car or colour instead of a key number, several things in one request (a plan of up to 4 steps).
 2. How carefully to handle each key: `care` = `normal` or `gentle`, and which rule (R1-R5) decided it. Gentle slows the whole route to 60%.
 3. What to do after a minor fault, from a short menu (retry, lift, go home, release, ask a person, stop) - only for faults where the arm's position is still known.

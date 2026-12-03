@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One tap: starts the input server and the dashboard hub (mirror mode: the board does its own IK from the virtual arm's pose), then opens the robot viewer.
+"""One tap: starts the input server and the dashboard hub, then opens the robot viewer.
 
     python launch.py              # server + hub, opens the browser, phone link printed
     python launch.py --local-only # do not let other devices (a phone) connect
@@ -69,7 +69,7 @@ def main():
     ap.add_argument("--no-open", action="store_true")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--server-port", type=int, default=8000)
-    ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path (instead of mirror mode); the dashboard then shows a virtual twin of what it does")
+    ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path; the dashboard then shows a virtual twin of what it does")
     ap.add_argument("--fake-exe", action="store_true", help="use tools/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
     ap.add_argument("--exe-port", default="", help="the board's COM port, passed to the exe")
     ap.add_argument("--exe-baud", type=int, default=115200)
@@ -100,7 +100,7 @@ def main():
         if up(server_url + "/health") or up(server_url + "/state"):
             print("input server already running on :%d" % a.server_port)
         else:
-            if a.exe:                                   # Sam's exe route: it holds the COM port, so the hub must not (no mirror mode)
+            if a.exe:                                   # Sam's exe route: it holds the COM port, so the hub must not
                 server_cmd = [py, os.path.join(ROOT, "server.py"), "--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
             else:
                 server_cmd = [py, os.path.join(ROOT, "server.py"), "--ai", "hub", "--hub-url", hub_url]
@@ -126,7 +126,7 @@ def main():
         if up(hub_url + "/api/status"):
             print("hub already running: opening it")
         else:
-            cmd = [py, os.path.join(ROOT, "dashboard", "hub.py"), "--no-open", "--port", str(a.port), "--server", server_url] + (["--no-serial"] if a.exe else ["--mirror"])
+            cmd = [py, os.path.join(ROOT, "dashboard", "hub.py"), "--no-open", "--port", str(a.port), "--server", server_url]
             if not a.local_only:
                 cmd.append("--lan")
             kids.append(subprocess.Popen(cmd, cwd=ROOT))

@@ -45,7 +45,7 @@ dispatched directly and never calls the AI. The "/arm/" prefix names that shared
                      corrects where a key is believed to be | {"action":"preview","kind":"fetch"|"return","key":n} shows the route and its time without
                      moving | {"action":"list"}      GET /arm/boxes   what is saved, where each key is, and what is still missing
   --ai hub (what launch.py uses) runs every step on the dashboard hub's virtual arm (--hub-url, default http://127.0.0.1:8765), the same arm the dashboard
-  moves; with mirror mode ARMED the real arm's board follows it, so this page and the dashboard both move the real arm. Positions are saved in
+  moves. Positions are saved in
   .boxes.json. --ai virtual moves a pretend arm of its own only (demo layout, nothing real can move); --ai off disables the routes.
 
 Run:  python server.py [--host 0.0.0.0] [--port 8000] [--forward-url http://host:port/path] [--ai exe|hub|virtual|off] [--hub-url http://127.0.0.1:8765]
@@ -257,9 +257,8 @@ def _forward_once(last_count, neutral_sent):
 
 
 def make_front(mode, hub_url="http://127.0.0.1:8765", exe=None):
-    """Build the arm's front door. hub: steps run on the dashboard hub's virtual arm (the real arm follows it in mirror mode when ARMED), boxes are saved
-    in .boxes.json. virtual: a pretend arm and a demo layout of boxes (nothing real can move). Returns None for 'off'.
-    (There used to be a 'backend' mode that drove the real arm through Sam's HTTP backend - removed now that the board does its own IK in mirror mode.)"""
+    """Build the arm's front door. hub: steps run on the dashboard hub's virtual arm, boxes are saved
+    in .boxes.json. virtual: a pretend arm and a demo layout of boxes (nothing real can move). Returns None for 'off'."""
     if mode == "off":
         return None
     sys.path.insert(0, os.path.join(ROOT, "dashboard"))
@@ -518,7 +517,7 @@ def main():
                    help="also POST each received state to this URL (env: FORWARD_URL)")
     p.add_argument("--ai", choices=("exe", "hub", "virtual", "off"), default="virtual",
                    help="the arm's front door: exe = drive the real arm through Sam's exe (a virtual twin runs beside it for the dashboard), hub = run steps on the dashboard "
-                        "hub's arm (the real arm follows in mirror mode), virtual = a pretend arm (default), off = disabled")
+                        "hub's arm, virtual = a pretend arm (default), off = disabled")
     p.add_argument("--exe", help="path to Sam's exe, for --ai exe (env: ARM_EXE)", default=os.environ.get("ARM_EXE"))
     p.add_argument("--exe-port", default=os.environ.get("ARM_PORT", ""), help="the board's COM port, passed to the exe")
     p.add_argument("--exe-baud", type=int, default=115200, help="baud rate passed to the exe")
@@ -531,7 +530,7 @@ def main():
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
         exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud}
     _front["door"], _front["mode"] = make_front(args.ai, args.hub_url, exe_opts), args.ai
-    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for the dashboard" % (args.exe, args.exe_port or "?", args.exe_baud), "hub": "the dashboard hub's arm at %s (the real arm follows in mirror mode when ARMED)" % args.hub_url,
+    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for the dashboard" % (args.exe, args.exe_port or "?", args.exe_baud), "hub": "the dashboard hub's arm at %s" % args.hub_url,
                                     "virtual": "virtual arm (nothing real can move)", "off": "off"}[args.ai])
     if args.forward_url:
         _fwd["url"] = args.forward_url

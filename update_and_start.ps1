@@ -9,7 +9,6 @@ Get-CimInstance Win32_Process | Where-Object {
     Write-Host ("  stopping {0} (pid {1})" -f $_.Name, $_.ProcessId)
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 }
-Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'esp32_*' } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 
 Write-Host "Pulling the latest code..." -ForegroundColor Cyan

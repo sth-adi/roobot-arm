@@ -122,22 +122,17 @@ const MAP_NODES = [
   { id: "input", x: 0, icon: "game-controller", name: "Input" },
   { id: "local", x: 210, icon: "cube", name: "Local server" },
   { id: "end", x: 420, icon: "cloud", name: "End server" },
-  { id: "board", x: 630, icon: "cpu", name: "ESP32 board" },
-  { id: "arm", x: 840, icon: "robot", name: "Arm and servos" },
+  { id: "arm", x: 630, icon: "robot", name: "Arm" },
 ];
 function buildMap(svg) {
   let s = "";
   const my = NODE_Y + NODE_H / 2;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     const x1 = MAP_NODES[i].x + NODE_W, x2 = MAP_NODES[i + 1].x;
     s += `<line class="link" id="lk${i}" x1="${x1}" y1="${my}" x2="${x2 - 8}" y2="${my}"/><polygon class="tip" id="tp${i}" points="${x2},${my} ${x2 - 9},${my - 5} ${x2 - 9},${my + 5}"/>`;
   }
-  const ux1 = MAP_NODES[1].x + NODE_W / 2, ux2 = MAP_NODES[3].x + NODE_W / 2, uy = NODE_Y + NODE_H;
-  s += `<path class="link" id="lkU" d="M${ux1} ${uy} V${uy + 62} H${ux2} V${uy + 9}"/><polygon class="tip" id="tpU" points="${ux2},${uy} ${ux2 - 5},${uy + 9} ${ux2 + 5},${uy + 9}"/>`;
-  s += `<text class="lbl" x="${(ux1 + ux2) / 2}" y="${uy + 82}" text-anchor="middle">USB cable, direct to the board</text>`;
   s += `<text class="lbl" x="${(MAP_NODES[1].x + NODE_W + MAP_NODES[2].x) / 2}" y="${my - 12}" text-anchor="middle">sends</text>`;
-  s += `<text class="lbl" x="${(MAP_NODES[2].x + NODE_W + MAP_NODES[3].x) / 2}" y="${my - 12}" text-anchor="middle">WiFi</text>`;
-  s += `<text class="lbl" x="${(MAP_NODES[3].x + NODE_W + MAP_NODES[4].x) / 2}" y="${my - 12}" text-anchor="middle">PWM</text>`;
+  s += `<text class="lbl" x="${(MAP_NODES[2].x + NODE_W + MAP_NODES[3].x) / 2}" y="${my - 12}" text-anchor="middle">runs</text>`;
   for (const n of MAP_NODES) {
     s += `<g class="node idle" id="nd-${n.id}"><rect x="${n.x}" y="${NODE_Y}" width="${NODE_W}" height="${NODE_H}"/>
       <use class="ico" href="#i-${n.icon}" x="${n.x + 12}" y="${NODE_Y + 12}" width="22" height="22"/>
@@ -159,11 +154,9 @@ function setLink(svg, id, on) {
 }
 function attention(st) {
   const items = [];
-  const sv = st.services, usb = st.usb;
+  const sv = st.services;
   if (!st.server.health) items.push({ t: "The local server is not running. Nothing can be received until it is.", a: { label: "Start server", act: "svc", name: "server_python", action: "start" } });
   if (!st.config.forward_url_set) items.push({ t: "No FORWARD_URL in .env: the local server will not forward to an end server.", a: { label: "Open Project", act: "go", page: "project" } });
-  if (usb.phase === "busy") items.push({ t: "The board's COM port is held by another program (the GUI or the Arduino Serial Monitor).", a: { label: "Open Services", act: "go", page: "services" } });
-  if (usb.phase === "waiting" && usb.enabled) items.push({ t: "No ESP32 found on USB. Plug it in with a data cable, or work on the preview.", a: null });
   return items;
 }
 function mountOverview(root) {
@@ -172,7 +165,6 @@ function mountOverview(root) {
     <div><div class="k">Packets per second</div><div class="v" id="o-pps">-</div><div class="sub" id="o-pps-s"></div></div>
     <div><div class="k">Last packet</div><div class="v" id="o-age">-</div><div class="sub" id="o-age-s"></div></div>
     <div><div class="k">End server</div><div class="v s" id="o-fwd">-</div><div class="sub" id="o-fwd-s"></div></div>
-    <div><div class="k">USB link</div><div class="v s" id="o-usb">-</div><div class="sub" id="o-usb-s"></div></div>
     <div><div class="k">Joint speed limit</div><div class="v" id="o-rate">-</div><div class="sub" id="o-rate-s"></div></div>
   </div>
   <section class="sec"><h2>System map</h2>
@@ -192,7 +184,7 @@ function mountOverview(root) {
   return {
     update() {
       const st = S.st; if (!st) return;
-      const sv = st.server, fw = sv.forward, usb = st.usb;
+      const sv = st.server, fw = sv.forward;
       $("#o-pps", root).textContent = f1(st.pps);
       $("#o-pps-s", root).textContent = sv.health ? "from the local server" : "server is down";
       $("#o-age", root).textContent = st.last_packet_age == null ? "none yet" : ageStr(st.last_packet_age);
@@ -200,8 +192,6 @@ function mountOverview(root) {
       const fwdText = !sv.health ? "unknown" : !fw.configured ? "not set" : sv.forward_enabled === false ? "paused" : fw.ok === true ? "forwarding" : fw.ok === false ? "failing" : "waiting";
       $("#o-fwd", root).textContent = fwdText;
       $("#o-fwd-s", root).textContent = fw.sent != null ? `${fw.sent} sent, ${fw.failed || 0} failed` : (sv.forward_enabled === false ? "SAFE pauses it" : "");
-      $("#o-usb", root).textContent = usb.port || "no board";
-      $("#o-usb-s", root).textContent = { open: "open", busy: "port busy", waiting: "waiting", off: "link off", suspended: "flashing" }[usb.phase] || usb.phase;
       const sim = st.sim;
       $("#o-rate", root).innerHTML = sim ? `${sim.rate > 0 ? sim.rate : 180}<span class="u">deg/s</span>` : "-";
       $("#o-rate-s", root).textContent = !sim ? "" : (sim.rate > 0 ? "damper on the virtual arm" : "no limit (capped at 180)");
@@ -212,13 +202,9 @@ function mountOverview(root) {
       setNode(svg, "local", sv.health ? "ok" : "bad", { python: "Python", external: "external", none: "not running" }[sv.mode] || "", sv.health ? "up" : "down");
       const endLevel = !sv.health || !fw.configured ? "idle" : sv.forward_enabled === false ? "idle" : fw.ok === false ? "bad" : fw.ok ? "ok" : "warn";
       setNode(svg, "end", lvl(endLevel), "forwarding target", !fw.configured ? "not set" : sv.forward_enabled === false ? "paused (SAFE)" : fw.ok === false ? "failing" : fw.ok ? "forwarding" : "waiting");
-      const bl = usb.phase === "open" ? "ok" : usb.phase === "busy" || usb.phase === "suspended" ? "warn" : "idle";
-      setNode(svg, "board", bl, st.board.source ? `input via ${st.board.source === "usb" ? "USB" : "WiFi"}` : (usb.port ? "on " + usb.port : "USB or WiFi"), { open: "USB open", busy: "port busy", waiting: "not on USB", off: "USB link off", suspended: "flashing" }[usb.phase]);
-      setNode(svg, "arm", "idle", "no live feedback", st.board.pos ? "last pos reported" : "no feedback");
+      setNode(svg, "arm", "idle", "Sam's exe or the virtual arm", armed ? "armed" : "safe");
       const fwdOn = armed && live && sv.forward_enabled !== false && fw.ok !== false && fw.configured;
-      setLink(svg, 0, live); setLink(svg, 1, fwdOn); setLink(svg, 2, fwdOn); setLink(svg, 3, armed && live);
-      const u = svg.querySelector("#lkU"), t = svg.querySelector("#tpU");
-      u.classList.toggle("on", armed && live && usb.phase === "open"); t.classList.toggle("on", armed && live && usb.phase === "open");
+      setLink(svg, 0, live); setLink(svg, 1, fwdOn); setLink(svg, 2, armed && live);
       const lb = (name) => root.querySelector(`#o-launch [data-name="${name}"]`);
       for (const n of ["server_python", "gui"]) { const b = lb(n), sv2 = st.services[n].state; if (b) { b.disabled = sv2 === "running" || sv2 === "busy"; b.lastChild.textContent = sv2 === "running" ? "Running" : (n === "gui" ? "Open" : "Start"); } }
       // attention list
@@ -550,7 +536,7 @@ function termAppend(term, t, line, cls) {
 /* ===================================================================== pages: services */
 const SVC = [
   ["server_python", "Local server (Python)", "Receives controller packets and the pages' requests on port 8000.", ["start", "stop", "restart"]],
-  ["gui", "Controller window", "The pygame app for a physical Xbox controller. It also holds the board's COM port.", ["start", "stop"]],
+  ["gui", "Controller window", "The pygame app for a physical Xbox controller.", ["start", "stop"]],
 ];
 function mountServices(root) {
   let logSrc = "hub";
@@ -720,7 +706,7 @@ function mountPoints(root) {
       <div class="note" id="p-run" style="min-height:1.4em"></div>
       <details class="sidesec" style="margin-top:10px"><summary>How to read the numbers</summary>
         <p class="note">x is sideways, y is out from the base, z is up (mm, from the base). Tool angle is how the tool is tilted. <b>Base, shoulder, elbow and wrist</b> are the four joint angles the arm needs to put the tip there. There are usually two ways to bend the arm to reach a point, <b>elbow up</b> and <b>elbow down</b>; the arm takes the one that is within its joint limits and closest to where it is now. A point is refused when the two links cannot stretch that far, or every solution would push a joint past its limit. "Check" is the solution run forwards again: it should land on the point.</p>
-        <p class="note">Moves between points are the straight-line move from Sam's UWE-RArm repo (peak speed on the Control page). With mirror mode on and the output armed, the real arm follows the virtual one.</p></details>
+        <p class="note">Moves between points are the straight-line move from Sam's UWE-RArm repo (peak speed on the Control page).</p></details>
     </aside></div>`;
   const $r = (q) => root.querySelector(q), cards = Array.from(root.querySelectorAll(".pcard"));
   const viewer = makeViewer($r("#v3d"));
@@ -1239,7 +1225,7 @@ function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("hello", (e) => {
     const d = JSON.parse(e.data);
-    S.st = d.status; S.packets = d.packets; S.board = d.board; S.logs = d.logs; S.ok = true; S.pose = d.status.sim || null;
+    S.st = d.status; S.packets = d.packets; S.board = d.board || []; S.logs = d.logs; S.ok = true; S.pose = d.status.sim || null;
     S.lastState = d.packets.length ? d.packets[d.packets.length - 1].s : null;
     route(); onStatus();
   });

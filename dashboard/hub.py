@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Robot arm hub: the local dashboard and its control API (Python standard library; pyserial optional).
+"""Robot arm hub: the local dashboard and its control API (Python standard library; standard library only).
 
     python dashboard/hub.py [--port 8765] [--server http://127.0.0.1:8000] [--no-open] [--send-speed]
 
 Serves the dashboard at http://127.0.0.1:8765 and gives it one place to
   - watch live controller packets (from the local server's /stream),
   - start/stop the local server and the pygame controller GUI,
-  - own the ESP32's USB serial link: read the board's log, change its speed settings,
   - show git status, and
   - switch the whole output between SAFE (nothing reaches the arm) and ARMED.
 
@@ -41,12 +40,11 @@ ROOT = HERE.parent
 STATIC = HERE / "static"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
-from serial_link import SerialLink, BUTTON_ORDER  # noqa: E402
+BUTTON_ORDER = ("a", "b", "x", "y", "lb", "rb", "back", "start", "ls", "rs")
 from sim.armsim import ArmSim, STALE_S, internal_from_wire, wire_from_internal, inverse_kin, forward_kin  # noqa: E402
 from stamp import code_stamp  # noqa: E402
 from sim.workcell import Workcell  # noqa: E402
 import sim.sequences as SEQ  # noqa: E402
-import sim.servo_map as SERVOMAP  # noqa: E402
 import agent as AGENT  # noqa: E402
 import preflight as PRE  # noqa: E402
 
@@ -56,7 +54,6 @@ CTYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8"
           ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json"}
 AXES = ("lx", "ly", "rx", "ry")
 TRIGGERS = ("lt", "rt")
-BOARD_CMD_RE = re.compile(r"^(!(rate|live|range) \d{1,4}(\.\d{1,2})?|!show)$")
 DEADMAN_S = 15.0          # ARMED drops back to SAFE if no dashboard has been connected this long
 IDLE_WIRE = {"LSX": 0.0, "LSY": 0.0, "RSX": 0.0, "RSY": 0.0, "A": False, "B": False, "X": False, "Y": False}
 NEUTRAL = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0,
@@ -95,7 +92,7 @@ def describe(prev, cur):
 
 
 class Hub:
-    def __init__(self, server_url, send_speed=False, serial=True):
+    def __init__(self, server_url, send_speed=False):
         self.server = server_url.rstrip("/")
         self.send_speed = send_speed            # off: packets reach the arm exactly as the stock UWE-RArm firmware expects
         self.stop = threading.Event()
@@ -120,19 +117,11 @@ class Hub:
         self._front_seen, self._front_note = None, 0.0
         self._step = {"state": "idle", "step": 0, "error": None}      # the last step the front door sent (step_start): see HubSender in lowlevel.py
         self._run_once = None
-        self._esp = None                        # (state dict, time) last report of our firmware via the server's /armstate
-        self._esp_run = None                    # id of the sequence the ESP is running for us
         self.phone_url = None                   # set by main() with --lan
         self.cell = Workcell()                  # boxes, keys, tray and the electromagnet (sim/workcell.py)
         self.packets = collections.deque(maxlen=500)
         self.packet_times = collections.deque(maxlen=400)
         self.stream_ok = False
-        # board / serial link
-        self.link = SerialLink(enabled=serial)      # serial=False: leave the COM port alone (Sam's exe has it)
-        self.link.on_line = self._board_line
-        self.link.on_event = lambda text: self.log("hub", text)      # why a WiFi connection was dropped
-        self.board = {"pos": None, "wifi": None, "source": None, "last_line_t": None}
-        self.board_lines = collections.deque(maxlen=400)
         # services / logs
         self.logs = collections.defaultdict(lambda: collections.deque(maxlen=200))
         self.busy = {}                          # service name -> short action text while running
@@ -255,16 +244,12 @@ class Hub:
                     self.sim.step(wire, dt)
                     snap = self._pose_snapshot() if now - pose_t >= 0.04 else None
                     if snap is not None:
-                        esp = self.esp_state()
-                        if esp:
-                            self.cell.set_magnet(bool(esp.get("magnet")))      # the firmware switches the magnet; the cell only follows
-                        self.cell.step(snap["points"][4], False if esp else (wire.get("X") if wire else False), now - pose_t if pose_t else 0.04)
+                        self.cell.step(snap["points"][4], wire.get("X") if wire else False, now - pose_t if pose_t else 0.04)
                         # the virtual arm runs the same logic on the same input, so its saved list and replay schedule stand in for the
                         # emulated firmware's (which the hub cannot see); arrival is judged from the arm that is drawn
                         before = self.cell.magnet
-                        if not esp:
-                            self.cell.track_saved(self.sim.saved, self.sim.replaying, self.sim.replay_idx, snap["points"][4])
-                        if self._run_once and not self._esp_run and self.cell.run_finished(self._run_once) and self.sim._lin is None:   # a straight-line move must finish first, or the last millimetres are cut off
+                        self.cell.track_saved(self.sim.saved, self.sim.replaying, self.sim.replay_idx, snap["points"][4])
+                        if self._run_once and self.cell.run_finished(self._run_once) and self.sim._lin is None:   # a straight-line move must finish first, or the last millimetres are cut off
                             self._run_once = None
                             self.sim.stop_replay()
                             self.log("hub", "sequence finished")
@@ -302,14 +287,7 @@ class Hub:
         except Exception:
             return False
 
-    BOARD_TOOL_MM = 53.0                            # the tool length Sam's inverse kinematics has built in (the board's sketch uses his code)
     cal_source = "default"                          # where the virtual arm's limits and homes came from: default | local server | end server | cache
-
-    def _link_cal(self):
-        """Give the board the virtual arm's limits and homes, so both run the inverse kinematics with the same numbers."""
-        with self.sim_lock:
-            limits, homes = [list(p) for p in self.sim.limits], list(self.sim.homes)
-        self.link.set_calibration(limits, homes)
 
     def push_speed(self):
         """Send the damper to the server as "maxSpeed", which it adds to every packet for the real arm. The firmware
@@ -341,7 +319,6 @@ class Hub:
                         self.sim.set_calibration(cal["jointLimits"], cal["jointHomes"])
                 if changed:
                     self.log("hub", "virtual arm: loaded calibration from the server")
-                    self._link_cal()
                 self._cal_synced = True
             except urllib.error.HTTPError as e:
                 if e.code == 404 and self.push_calibration():
@@ -359,42 +336,6 @@ class Hub:
                 self._sim_status_sent = status
             except (urllib.error.URLError, OSError):
                 pass
-
-    # ---- serial link / board ---------------------------------------------------------------
-    def _board_line(self, line):
-        t = round(time.time(), 2)
-        self.board_lines.append({"t": t, "line": line})
-        self.board["last_line_t"] = t
-        m = re.search(r"pos\(us\)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", line)
-        if m:
-            self.board["pos"] = [float(x) for x in m.groups()]
-        if "WiFi OK" in line:
-            self.board["wifi"] = True
-        elif "WiFi not connected" in line:
-            self.board["wifi"] = False
-        if "serial: direct USB input active" in line:
-            self.board["source"] = "usb"
-        elif "serial: input lost" in line:
-            self.board["source"] = "wifi"
-        self.publish("board", {"t": t, "line": line})
-
-    def _pump(self):
-        while not self.stop.is_set():
-            time.sleep(0.02)
-            now = time.time()
-            try:
-                st = self.fresh_state()
-                if self.armed and self.mirror["on"]:
-                    if self._board_ik_active():
-                        self.link.update_pose(self._mirror_pose(), now)          # the virtual arm's tool-tip pose: the board runs the inverse kinematics
-                    else:
-                        self.link.update_positions(self._mirror_degrees(), now)  # the virtual arm's joint angles: the board follows them
-                elif self.armed and st is not None:
-                    self.link.update(st, now)       # send input + read the board
-                else:
-                    self.link.service(now)          # SAFE: keep the port open and read only
-            except Exception as e:                  # never let the pump die
-                self.log("hub", f"serial pump error: {e}")
 
     # ---- points: a few fixed places to move between, to watch the inverse kinematics and the straight-line move at work ----
     POINTS_FILE = ROOT / "tuning" / "points.json"
@@ -459,8 +400,6 @@ class Hub:
             self._points_save()
         elif a == "go":
             self._points_check_free()
-            if self.esp_state():
-                raise ValueError("this moves the virtual arm (and the real one in mirror mode); it is not sent to a board running Our firmware")
             self.points_loop = False
             p = pts[idx]
             self.load_sequence(SEQ.validate({"format": SEQ.FORMAT, "poses": [{"x": p["x"], "y": p["y"], "z": p["z"], "angle": p["angle"], "action": None}]}), False, True)
@@ -468,8 +407,6 @@ class Hub:
         elif a == "loop":
             if d.get("on"):
                 self._points_check_free()
-                if self.esp_state():
-                    raise ValueError("looping runs on the virtual arm (and the real one in mirror mode), not on a board running Our firmware")
                 chosen = [p for p in pts if p["on"]]
                 if len(chosen) < 2:
                     raise ValueError("switch on at least two points to move between")
@@ -504,117 +441,6 @@ class Hub:
         self._run_once = None
         self.log("hub", "points: stopped (the arm stays where it is)")
 
-    # ---- mirror mode: the virtual arm does the inverse kinematics, home, sequences and speeds; the board follows its joint angles ----
-    def _mirror_degrees(self):
-        with self.sim_lock:
-            degs = self.sim.servo_degrees()
-        if self._mirror_angle:                      # the servo-mapping check: this joint straight to the commanded servo degrees, the others stay where the model has them
-            joint, deg = self._mirror_angle
-            degs[joint] = deg
-        t = self._mirror_test
-        if t:
-            joint, t0 = t
-            el = time.time() - t0
-            if el >= 6.0:
-                self._mirror_test = None
-            else:
-                degs[joint] = max(0.0, min(180.0, degs[joint] + 8.0 * math.sin(2 * math.pi * el / 6.0)))     # a slow +-8 degree nudge of ONE joint
-        return degs
-
-    def _board_ik_active(self):
-        """True when the board's sketch runs the inverse kinematics and has the calibration, and nothing needs single joints driven
-        (the nudge test and the servo-mapping check speak in joint angles) and the hub's tool length is the one the board's IK has."""
-        with self.sim_lock:
-            tool_ok = abs(self.sim.tool - self.BOARD_TOOL_MM) < 0.01
-        return bool(self.link.ik_ready and tool_ok and not self._mirror_test and not self._mirror_angle)
-
-    def _mirror_pose(self):
-        with self.sim_lock:
-            return list(self.sim.pose())
-
-    def _mirror_prediction(self):
-        """Where the tool tip should end up at the test pose under each candidate servo mapping, given the pulse range the board is using now."""
-        board = tuple(self.link.board_pulse) if self.link.board_pulse else SERVOMAP.SAM
-        with self.sim_lock:
-            limits, tool = [list(p) for p in self.sim.limits], self.sim.tool
-        out = SERVOMAP.predict_tip(board=board, limits=limits, tool=tool, inverted=[l[0] > l[1] for l in limits])
-        out["board"] = list(board)
-        return out
-
-    def mirror_status(self):
-        return {"on": bool(self.mirror["on"]), "active": bool(self.mirror["on"] and self.armed and self.link.connected),
-                "testing": (self._mirror_test[0] + 1) if self._mirror_test else None,
-                "angle": ({"joint": self._mirror_angle[0] + 1, "deg": self._mirror_angle[1]} if self._mirror_angle else None),
-                "pulse": list(self.link.board_pulse) if self.link.board_pulse else None,
-                "ik": "board" if self._board_ik_active() else "hub", "board_ik": self.link.board_ik, "cal_source": self.cal_source,
-                "tool": self.sim.tool, "board_tool": self.BOARD_TOOL_MM}
-
-    def mirror_action(self, d):
-        a = d.get("action")
-        if a == "on":
-            self.mirror["on"] = True
-            self.log("hub", "mirror mode ON: the real arm will follow the virtual arm whenever the output is ARMED")
-        elif a == "off":
-            self.mirror["on"] = False
-            self._mirror_test = self._mirror_angle = None
-            self.link.update(NEUTRAL)               # stick frame: the board stops mirroring and holds where it is
-            self.log("hub", "mirror mode off")
-        elif a == "test":
-            joint = int(d.get("joint") or 0)
-            if joint not in (1, 2, 3, 4):
-                raise ValueError("joint must be 1 to 4")
-            if not (self.mirror["on"] and self.armed and self.link.connected):
-                raise ValueError("switch mirror mode on, arm the output and have the board on USB first")
-            self._mirror_test = (joint - 1, time.time())
-            self.log("hub", "mirror test: nudging joint %d by +-8 degrees, watch which part of the arm moves" % joint)
-        elif a == "angle":
-            joint, deg = int(d.get("joint") or 0), float(d.get("deg"))
-            if joint not in (1, 2, 3, 4) or not (30.0 <= deg <= 150.0):
-                raise ValueError("joint 1 to 4, and an angle from 30 to 150 degrees")
-            if not (self.mirror["on"] and self.armed and self.link.connected):
-                raise ValueError("switch mirror mode on, arm the output and have the board on USB first")
-            self._mirror_test = None
-            self._mirror_angle = (joint - 1, deg)
-            self.log("hub", "servo check: joint %d held at %g servo degrees, measure where it really is" % (joint, deg))
-        elif a == "angle_off":
-            self._mirror_angle = None
-            self.log("hub", "servo check: joint released back to the virtual arm")
-        elif a == "predict":
-            return dict(self.mirror_status(), prediction=self._mirror_prediction())
-        elif a == "test_pose":
-            if not (self.mirror["on"] and self.armed and self.link.connected):
-                raise ValueError("switch mirror mode on, arm the output and have the board on USB first")
-            self._points_check_free()
-            x, y, z, ang = SERVOMAP.TEST_POSE
-            self._mirror_angle = self._mirror_test = None
-            self.points_loop = False
-            self.load_sequence(SEQ.validate({"format": SEQ.FORMAT, "poses": [{"x": x, "y": y, "z": z, "angle": ang, "action": None}]}), False, True)
-            self.log("hub", "servo check: moving to the test pose (%g out, %g up): measure the tool tip with a ruler" % (y, z))
-        elif a == "judge":
-            pred = self._mirror_prediction()
-            return dict(self.mirror_status(), prediction=pred, judge=SERVOMAP.judge(d.get("reach"), d.get("height"), pred))
-        elif a == "fit":
-            board = tuple(self.link.board_pulse) if self.link.board_pulse else SERVOMAP.SAM
-            fit = SERVOMAP.fit_pulse_range(d.get("cmd_a", 45), d.get("meas_a"), d.get("cmd_b", 135), d.get("meas_b"), board)
-            return dict(self.mirror_status(), fit=fit, board_used=list(board))
-        elif a == "pulse":
-            lo, hi = float(d.get("lo")), float(d.get("hi"))
-            if not (400 <= lo and hi <= 2600 and hi - lo >= 600):
-                raise ValueError("pulse range: 400 <= lo, hi <= 2600 and at least 600 us apart")
-            if not self.link.command("!pulse %d,%d" % (round(lo), round(hi))):
-                raise ValueError("the USB link is not open")
-            self.log("hub", "mirror pulse range sent to the board: %d to %d us" % (lo, hi))
-        elif a == "map":
-            m = [int(v) for v in (d.get("map") or [])]
-            if sorted(m) != [0, 1, 2, 3]:
-                raise ValueError("map is the four channel numbers 0 to 3, each once: joint 1..4 -> channel")
-            if not self.link.command("!map %d,%d,%d,%d" % tuple(m)):
-                raise ValueError("the USB link is not open")
-            self.log("hub", "joint -> channel map sent to the board: %s" % m)
-        else:
-            raise ValueError("unknown action")
-        return self.mirror_status()
-
     # ---- safety ----------------------------------------------------------------------------
     def set_armed(self, on):
         with self.lock:
@@ -623,9 +449,6 @@ class Hub:
                 return
             self.armed = on
             self.armed_since = time.time() if on else None
-        if not on:
-            self._mirror_angle = self._mirror_test = None
-            self.link.update(NEUTRAL)               # stop any motion immediately over USB
         res = self.set_forward(on)
         self.log("hub", f"output {'ARMED' if on else 'SAFE'}"
                         + ("" if res else "  (warning: could not change forwarding on the local server)"))
@@ -754,9 +577,9 @@ class Hub:
                     self.log(name, "stopped")
                 if action in ("start", "restart"):
                     flags = (subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0)
-                    p = subprocess.Popen([sys.executable, str(ROOT / "controller_gui.py"), "--url", self.server + "/input", "--no-serial"],
+                    p = subprocess.Popen([sys.executable, str(ROOT / "controller_gui.py"), "--url", self.server + "/input"],
                                          cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
-                    self.log(name, f"started (pid {p.pid}), sending sticks to the server only: the USB port stays with this hub, which sends to the board while ARMED (jog) or in mirror mode.")
+                    self.log(name, f"started (pid {p.pid}), sending sticks to the server")
         finally:
             self.cache["procs"] = self.scan_processes() or self.cache["procs"]
             time.sleep(0.5)
@@ -839,11 +662,9 @@ class Hub:
         srv = self.cache["server"]
         fwd = srv.get("forward") or {}
         age = None if not self.latest_recv else round(time.time() - self.latest_recv, 2)
-        link = self.link
         return {
             "t": round(time.time(), 2),
             "armed": self.armed, "armed_since": self.armed_since, "forward_control": self.forward_control,
-            "mirror": self.mirror_status(),
             "pps": self.pps(), "last_packet_age": age, "packet_count": self.latest_count,
             "server": {"health": srv.get("health", False), "stream": self.stream_ok, "mode": mode,
                        "forward_enabled": srv.get("forward_enabled"),
@@ -851,48 +672,12 @@ class Hub:
                                    "ok": fwd.get("ok"), "sent": fwd.get("sent"), "failed": fwd.get("failed"),
                                    "error": (fwd.get("error") or "")[:80] or None}},
             "services": services,
-            "usb": {"enabled": link.enabled, "phase": link.phase, "port": link.device or link.find_port_cached(),
-                    "status": link.status, "rate": link.board_rate, "range": link.board_range},
-            "board": dict(self.board, age=None if not self.board["last_line_t"] else round(time.time() - self.board["last_line_t"], 1)),
             "config": {"env_present": (ROOT / ".env").exists(), "forward_url_set": bool(self.env_forward())},
             "project": self.cache["git"],
             "sim": self._sim_snapshot(),
             "phone_url": self.phone_url,
             "build": BUILD,
         }
-
-    # ---- our firmware's own reports (/armstate): when they are fresh, the ESP, not the virtual arm, is the truth ----
-    def _esp_loop(self):
-        while not self.stop.is_set():
-            time.sleep(0.4)
-            try:
-                r = self._http("/armstate", timeout=0.8)
-                st = r.get("state")
-                if st and "seqDone" in st and r.get("age_s") is not None and r["age_s"] < 15.0:
-                    self._esp = (st, time.time() - r["age_s"])
-                else:
-                    self._esp = None
-                if self._esp_run is not None:
-                    if st and st.get("seqDone") == self._esp_run:
-                        self._esp_run, self._run_once = None, None
-                        self.log("hub", "sequence finished on the ESP32")
-                    elif self._esp is None:                      # the ESP went quiet mid-run
-                        self._esp_run, self._run_once = None, None
-                        self.log("hub", "lost the ESP32 during a sequence")
-            except Exception:
-                self._esp = None
-
-    def esp_state(self):
-        e = self._esp
-        return e[0] if e and time.time() - e[1] < 15.0 else None
-
-    def _esp_tap(self, button, hold=0.8):
-        try:
-            self._http("/input", dict(IDLE_WIRE, **{button: True}))
-            time.sleep(hold)
-            self._http("/input", dict(IDLE_WIRE))
-        except Exception as e:
-            self.log("hub", "could not send %s to the ESP32: %s" % (button, e))
 
     # ---- state packet and the task runner ------------------------------------------------------------------------
     def state_packet(self):
@@ -901,19 +686,6 @@ class Hub:
     def _state_packet_core(self):
         """What an AI needs to see before it decides: pose, home grip, magnet, what is running, where the keys are."""
         from sim.armsim import forward_kin
-        esp = self.esp_state()
-        if esp:                                   # our firmware is reporting: believe it rather than the virtual arm
-            with self.sim_lock:
-                held = self.cell.held
-                keys = {str(k["id"]): self.cell.where(k) for k in self.cell.keys}
-            at_home = bool(esp.get("atHome"))
-            return {"format": "roobot-arm-state", "version": 1, "time": time.time(), "build": BUILD, "source": "esp32",
-                    "pose": {k: esp.get(k) for k in ("x", "y", "z", "angle")}, "at_home": at_home, "magnet": bool(esp.get("magnet")),
-                    "holding": held is not None, "home_grip": at_home and not esp.get("magnet") and held is None,
-                    "mode": "running" if esp.get("mode") == "sequence" else esp.get("mode"), "saved": esp.get("saved"),
-                    "running_step": esp.get("step") if esp.get("mode") == "sequence" else None, "keys": keys,
-                    "last_run": self.last_run, "last_move": self.last_move, "task": dict(self.task),
-                    "ai": "groq" if AGENT.api_key() else "keywords", "armed": self.armed, "poses": [list(p) for p in self.sim.saved]}
         with self.sim_lock:
             x, y, z, th = self.sim.pose()
             hx, hy, hz, _ = forward_kin(self.sim._home_angles(), self.sim.tool)
@@ -931,9 +703,6 @@ class Hub:
     last_move = None                                # {"dx","dy","dz"} of the nudge done most recently, while it is still the last thing done (so "move it back" can reverse it)
     points = None                                   # three points of the user's choosing to move between (see points_action)
     points_loop = False
-    mirror = {"on": False}                          # mirror mode: the real arm (USB jog sketch) follows the virtual arm's joint angles; off until switched on
-    _mirror_test = None                             # (joint index, start time) while one joint is being wiggled to find out which is which
-    _mirror_angle = None                            # (joint index, servo degrees) while one joint is held at an angle to measure it against the model
     chat = []                                       # the conversation shown on the Chat page: user / ai / robot / error messages
     _chat_seq = 0
 
@@ -1061,18 +830,12 @@ class Hub:
     _tid = 0                                           # task number: a stop bumps it, so a task that was running knows it must not carry on
 
     def _stop_now(self, request, echo=True):
-        """Stop moving right now, without asking the AI: end a sequence run (virtual or on the ESP32) and any replay. The arm holds where it is."""
+        """Stop moving right now, without asking the AI: end a sequence run and any replay. The arm holds where it is."""
         Hub._tid += 1
         if echo:
             self.chat_add("user", request)
         self._run_once = None
         self.last_move = None
-        try:
-            if self.esp_state():
-                self._http("/sequence", {"poses": []}, timeout=2.0)         # an empty list stops a run on the ESP32
-                self._esp_run = None
-        except Exception as e:
-            self.log("hub", "could not tell the ESP32 to stop: %s" % e)
         with self.sim_lock:
             self.sim.stop_replay()
         self.task = {"state": "stopped", "request": request, "log": ["Stopped"], "error": None, "warning": None}
@@ -1081,16 +844,11 @@ class Hub:
 
     def _send_home(self, st, release):
         """Start the move home (B). release=True switches the magnet off first, as a sequence run needs."""
-        if st.get("source") == "esp32":
-            if release and st["magnet"]:
-                self._esp_tap("X")                  # magnet off first
-            self._esp_tap("B")                      # then go home
-        else:
-            with self.sim_lock:
-                self.sim.stop_replay()
-                if release:
-                    self.cell.set_magnet(False)
-                self.sim.go_home()
+        with self.sim_lock:
+            self.sim.stop_replay()
+            if release:
+                self.cell.set_magnet(False)
+            self.sim.go_home()
 
 
 
@@ -1113,13 +871,6 @@ class Hub:
         seq = SEQ.validate(pkt)
         if reverse:
             seq = SEQ.reverse(seq)
-        if run and self.esp_state():                   # the ESP32 runs it itself
-            if not (self.armed):
-                raise ValueError("the output is SAFE: arm it first, because this would move the real arm")
-            r = self._http("/sequence", {"poses": seq["poses"]}, timeout=2.0)
-            self._run_once, self._esp_run = len(seq["poses"]), r["id"]
-            self.log("hub", "sent sequence %s%s to the ESP32 (id %d)" % (seq["name"] or "(unnamed)", " (reversed)" if reverse else "", r["id"]))
-            return seq
         saved, mag = SEQ.to_saved(seq)
         with self.sim_lock:
             self.sim.stop_replay()
@@ -1141,7 +892,7 @@ class Hub:
         return seconds
 
     # ---- steps from the arm's front door (server.py --ai hub): the end-user page and the dashboard drive the SAME virtual arm. One pose per call, the
-    # shapes are the placeholder step message (contract.step_message). With mirror mode ARMED the board follows this virtual arm, so the real arm moves too.
+    # shapes are the placeholder step message (contract.step_message).
     def _step_refuse(self, code, title, detail="", hint=""):
         return {"accepted": False, "error": {"code": code, "title": title, "detail": detail, "hint": hint}}
 
@@ -1182,7 +933,7 @@ class Hub:
     def _front_loop(self):
         """Show the front door's arm in the viewer, and keep the controller out while a job runs. The front door (server.py /arm/state) reports its busy flag
         and the tool-tip pose; while its job runs, and once after it ends, the virtual arm is put at that pose (inverse kinematics, display only).
-        NOT while the real arm is ARMED: the virtual arm is what the board follows in mirror mode, and a pretend arm must never drive the real one."""
+        NOT while the output is ARMED."""
         while not self.stop.is_set():
             got = self._front("/arm/state", timeout=1.0)
             if got is None or got[0] != 200:
@@ -1199,7 +950,7 @@ class Hub:
                 if self.armed:
                     if time.time() - self._front_note > 30.0:
                         self._front_note = time.time()
-                        self.log("hub", "the front door's arm is not shown while the real arm is ARMED (the virtual arm is what the board follows)")
+                        self.log("hub", "the front door's arm is not shown while the real arm is ARMED")
                 else:
                     try:
                         with self.sim_lock:
@@ -1225,11 +976,10 @@ class Hub:
 
     def hello(self):
         return {"status": self.snapshot(), "packets": list(self.packets)[-120:],
-                "board": list(self.board_lines)[-200:],
                 "logs": {k: list(v)[-80:] for k, v in self.logs.items()}}
 
     def start(self):
-        for fn in (self._stream_reader, self._pump, self._poller, self._sim_loop, self._esp_loop, self._front_loop):
+        for fn in (self._stream_reader, self._poller, self._sim_loop, self._front_loop):
             threading.Thread(target=fn, daemon=True).start()
         threading.Thread(target=self._ticker, daemon=True).start()
         self.set_forward(False)                     # start SAFE: the server must not forward until ARMED
@@ -1242,26 +992,9 @@ class Hub:
     def shutdown(self):
         self.stop.set()
         self.armed = False
-        try:
-            self.link.update(NEUTRAL)
-        except Exception:
-            pass
         self.set_forward(True)                      # leave the server as it behaved before the hub existed
-        self.link.close()
 
 
-# a cached port lookup so snapshot() (every second) does not enumerate COM ports each time
-_port_cache = {"t": 0.0, "v": None}
-
-
-def _find_port_cached(self):
-    now = time.time()
-    if now - _port_cache["t"] > 2.0:
-        _port_cache.update(t=now, v=self.find_port())
-    return _port_cache["v"]
-
-
-SerialLink.find_port_cached = _find_port_cached
 HUB = None
 HTTPD = None
 BUILD = code_stamp()                # which code this running hub loaded
@@ -1434,8 +1167,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(502, {"sent": False, "reason": "local server unreachable"})
             if path == "/api/sim":              # the virtual arm: damper, tool length, calibration, home, saved positions
                 push = push_rate = False
-                if ("calibration" in d or "tool" in d) and HUB.armed and HUB.mirror["on"]:
-                    return self._json(409, {"error": "switch the output to SAFE first: changing the calibration or the tool length would move the real arm"})
                 with HUB.sim_lock:
                     if "rate" in d:
                         push_rate = True
@@ -1484,11 +1215,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": str(e)})
                 except RuntimeError as e:
                     return self._json(409, {"error": str(e)})
-            if path == "/api/mirror":           # mirror mode: on | off | test (nudge one joint) | map (joint -> channel)
-                try:
-                    return self._json(200, {"ok": True, "mirror": HUB.mirror_action(d)})
-                except (ValueError, TypeError) as e:
-                    return self._json(400, {"error": str(e)})
             if path == "/api/ask":              # plain-language task: home grip first, then the best-matching sequence
                 try:
                     HUB.ask(d.get("request", ""))
@@ -1505,15 +1231,6 @@ class Handler(BaseHTTPRequestHandler):
                         HUB.cell.toggle() if d["magnet"] == "toggle" else HUB.cell.set_magnet(bool(d["magnet"]))
                     snap = HUB.cell.snapshot()
                 return self._json(200, {"ok": True, "world": snap})
-            if path == "/api/board":
-                cmd = str(d.get("cmd", "")).strip()
-                if not BOARD_CMD_RE.match(cmd):
-                    return self._json(400, {"error": "command not allowed"})
-                ok = HUB.link.command(cmd)
-                return self._json(200 if ok else 409, {"ok": ok, "reason": None if ok else "USB link is not open"})
-            if path == "/api/usb":
-                HUB.link.set_enabled(bool(d.get("enabled")))
-                return self._json(200, {"enabled": HUB.link.enabled})
             if path == "/api/service":
                 ok, msg = HUB.service_action(str(d.get("name", "")), str(d.get("action", "")))
                 return self._json(200 if ok else 409, {"ok": ok, "message": msg})
@@ -1542,14 +1259,9 @@ def main():
                     help="also serve other devices on the network (a phone), which need the key printed in the link; see launch.py")
     ap.add_argument("--send-speed", action="store_true",
                     help="also send the damper to the arm as maxSpeed")
-    ap.add_argument("--no-serial", action="store_true", help="never open the COM port (use when Sam's exe drives the board: only one program can hold the port)")
-    ap.add_argument("--mirror", action="store_true", help="start with mirror mode on (the board follows the virtual arm, doing its own IK)")
     args = ap.parse_args()
     global LAN_TOKEN
-    HUB = Hub(args.server, send_speed=args.send_speed, serial=not args.no_serial)
-    if args.mirror:
-        HUB.mirror["on"] = True          # the board follows the virtual arm (with board IK when its sketch supports it) whenever the output is ARMED
-        HUB.log("hub", "mirror mode ON at start (--mirror): the real arm follows the virtual arm whenever the output is ARMED")
+    HUB = Hub(args.server, send_speed=args.send_speed)
     bind = "127.0.0.1"
     if args.lan:
         tf = ROOT / ".hub_token"

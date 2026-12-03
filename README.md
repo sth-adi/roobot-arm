@@ -10,13 +10,13 @@ The user asks for a key; the AI only **chooses an action from a fixed menu**; ou
 | `Start UI and AI Monitor (fake exe).bat` | Same, with a stand-in exe (no arm needed) |
 | `Update and Start.bat` | Pulls the latest code from GitHub, then starts |
 
-By hand: `python launch.py [--exe tools\sam\sam_arm.exe --exe-port COM5 --exe-baud 115200 | --fake-exe]`. Needs Python plus `pip install -r requirements.txt` (pygame for the controller window, pyserial). Put `GROQ_API_KEY` in `.env` to use the Groq model; without it the keyword fallback is used.
+By hand: `python launch.py [--exe tools\sam\sam_arm.exe --exe-port COM5 --exe-baud 115200 | --fake-exe]`. Needs Python plus `pip install -r requirements.txt` (pygame for the controller window). Put `GROQ_API_KEY` in `.env` to use the Groq model; without it the keyword fallback is used.
 
 ## What is where
 
 * `index.html` + `server.py` (port 8000): the **user page** and the arm's front door `/arm/...` (`request`, `job`, `state`, `stop`, `boxes`, `teach`, `led`). **Training** switch at the top: save key positions with the controller, rename saved locations.
 * `dashboard/` (hub, port 8765): the **dashboard** (virtual arm, Points, Chat/AI log, Control, packets, services). `interface.py` front door, `assistant.py`/`agent.py` the AI prompts and fallback, `routes.py` route generator, `jobs.py` job runner and recovery, `boxes.py` saved coordinates, `planner.py` safety checks, `lowlevel.py` `ExeSender` (one exe run per step, stdin interface), `contract.py` message shapes.
-* `controller_client.py`, `controller_gui.py`, `serial_link.py`: Xbox controller (and its pygame window) used in training mode to move the arm and save points.
+* `controller_client.py`, `controller_gui.py`: Xbox controller (and its pygame window) used in training mode to move the arm and save points.
 * `tools/sam/`: Sam's exe and notes. `tools/fake_sam_exe.py`: stand-in with the same stdin interface.
 * `firmware/sam/`: Sam's firmware and backend source (reference; `sim/test_planner.py` checks our planner against his kinematics).
 * `sim/`: tests and demos (`python -m pytest -q sim`).
@@ -25,5 +25,4 @@ By hand: `python launch.py [--exe tools\sam\sam_arm.exe --exe-port COM5 --exe-ba
 ## Notes
 
 * Sam's exe says "done" when servos are *commanded*, not when they arrive, and the arm cannot report its position, so the start point must match where the arm really is (home).
-* Mirror mode / `serial_link` belong to the old board firmware and do not work with Sam's V2 firmware.
 * Saved box positions are demo values until taught on the real arm.

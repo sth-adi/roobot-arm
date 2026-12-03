@@ -36,7 +36,7 @@ PROFILE = PROFILES["xbox"]
 BUTTON_NAMES = tuple(PROFILES["xbox"]["buttons"])
 DEADZONE = 0.12
 SEND_HZ = 30
-HEARTBEAT_S = 0.5  # resend unchanged state at least this often
+HEARTBEAT_S = 0.2  # resend unchanged state at least this often
 
 
 def profile_name_for(device_name):

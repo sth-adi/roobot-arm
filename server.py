@@ -44,8 +44,8 @@ dispatched directly and never calls the AI. The "/arm/" prefix names that shared
                      tip is now (or x,y,z) | {"action":"home"} | {"action":"constant","name","value"} | {"action":"key","which":1|2|3,"where":"box"|"tray"|"unknown"}
                      corrects where a key is believed to be | {"action":"preview","kind":"fetch"|"return","key":n} shows the route and its time without
                      moving | {"action":"list"}      GET /arm/boxes   what is saved, where each key is, and what is still missing
-  --ai train (what launch.py uses) lets the controller move a virtual arm so points can be taught; "Save here" stores that pose in .boxes.json and
-  the real arm never moves. --ai exe drives the real arm through Sam's exe. --ai virtual is a pretend arm with a demo layout; --ai off disables the routes.
+  --ai train (what launch.py uses) lets the controller move the arm so points can be taught; "Save here" stores where it is in .boxes.json. With
+  --exe the real arm follows the sticks through Sam's exe; without it a virtual arm does. --ai exe is jobs only (the sticks do nothing). --ai virtual is a pretend arm with a demo layout; --ai off disables the routes.
 
 Run:  python server.py [--host 0.0.0.0] [--port 8000] [--forward-url http://host:port/path] [--ai exe|train|virtual|off]
 """
@@ -262,25 +262,27 @@ def make_front(mode, exe=None):
         return None
     sys.path.insert(0, os.path.join(ROOT, "dashboard"))
     import interface
-    if mode == "exe":
+    if mode in ("exe", "train"):
         import boxes
         import lowlevel
         import virtual
-        twin = virtual.VirtualArm()                  # shown on the dashboard; also where the arm's position comes from
-        exe = exe or {}
-        sender = lowlevel.ExeSender(exe["cmd"], twin.get_pose, twin=twin, baud=exe.get("baud", 115200), port=exe.get("port", ""))
-        return interface.Frontdoor(boxes.Store(), sender, twin.get_pose)
-    if mode == "train":
-        import boxes
-        import trainer
-        import virtual
-        arm = virtual.VirtualArm()
-        door = interface.Frontdoor(boxes.Store(), arm, arm.get_pose)
-        def packet():
-            with _lock:
-                d, t = _state["data"], _state["received_at"]
-            return (d, time.time() - t) if d is not None and t else (None, 1e9)
-        trainer.Trainer(arm, door.runner.busy, packet).start()
+        arm = virtual.VirtualArm()                   # with an exe: the arm's last known real pose (where its position comes from)
+        sender = None
+        if exe:
+            sender = lowlevel.ExeSender(exe["cmd"], arm.get_pose, twin=arm, baud=exe.get("baud", 115200), port=exe.get("port", ""))
+        door = interface.Frontdoor(boxes.Store(), sender or arm, arm.get_pose)
+        if mode == "train":
+            import trainer
+
+            def packet():
+                with _lock:
+                    d, t = _state["data"], _state["received_at"]
+                return (d, time.time() - t) if d is not None and t else (None, 1e9)
+
+            def failed(e):                           # a stopped or failed move: the arm may be anywhere, so nothing runs until a person says
+                if getattr(e, "uncertain", False):
+                    door.runner.uncertain = True
+            trainer.Trainer(arm, door.runner.busy, packet, mover=sender, on_error=failed).start()
         return door
     import virtual
     arm = virtual.VirtualArm()
@@ -523,19 +525,19 @@ def main():
     p.add_argument("--forward-url", default=os.environ.get("FORWARD_URL"),
                    help="also POST each received state to this URL (env: FORWARD_URL)")
     p.add_argument("--ai", choices=("exe", "train", "virtual", "off"), default="virtual",
-                   help="the arm's front door: exe = drive the real arm through Sam's exe (a virtual twin runs beside it for the dashboard), train = the controller moves a virtual arm for teaching points, virtual = a pretend arm (default), off = disabled")
+                   help="the arm's front door: exe = drive the real arm through Sam's exe (a virtual twin runs beside it for the dashboard), train = the controller moves the arm for teaching points (the real arm too when --exe is given; otherwise a virtual one), virtual = a pretend arm (default), off = disabled")
     p.add_argument("--exe", help="path to Sam's exe, for --ai exe (env: ARM_EXE)", default=os.environ.get("ARM_EXE"))
     p.add_argument("--exe-port", default=os.environ.get("ARM_PORT", ""), help="the board's COM port, passed to the exe")
     p.add_argument("--exe-baud", type=int, default=115200, help="baud rate passed to the exe")
     p.add_argument("--exe-args", default="", help="extra arguments after the exe's path (Sam's V2 takes none: the JSON, baud and port go on its standard input); {json_file}, {json}, {baud}, {port} are filled in")
     args = p.parse_args()
     exe_opts = None
-    if args.ai == "exe":
+    if args.ai == "exe" or (args.ai == "train" and args.exe):
         if not args.exe:
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
         exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud}
     _front["door"], _front["mode"] = make_front(args.ai, exe_opts), args.ai
-    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for its pose" % (args.exe, args.exe_port or "?", args.exe_baud), "train": "training: the controller moves a virtual arm (the real arm never moves)",
+    print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for its pose" % (args.exe, args.exe_port or "?", args.exe_baud), "train": "training: the controller moves %s" % ("the real arm through Sam's exe" if args.exe else "a virtual arm"),
                                     "virtual": "virtual arm (nothing real can move)", "off": "off"}[args.ai])
     if args.forward_url:
         _fwd["url"] = args.forward_url

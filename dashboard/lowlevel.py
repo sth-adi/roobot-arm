@@ -177,6 +177,7 @@ class ExeSender:
         self.runner = runner or self._run_process
         self._stop, self._proc = False, None
         self._lock = threading.Lock()
+        self._run_lock = threading.Lock()              # one exe run at a time: a job and a training move never overlap
 
     # ---- what we send ----
     def instruction(self, start, step, tool=0):
@@ -207,6 +208,10 @@ class ExeSender:
             self.twin.stop()
 
     def run(self, steps, job="", on_step=None):
+        with self._run_lock:
+            self._run_steps(steps, job, on_step)
+
+    def _run_steps(self, steps, job, on_step):
         if not steps:
             raise BackendError("NO_POSES", "There is nothing to run", "", "")
         pose = self.start_pose()

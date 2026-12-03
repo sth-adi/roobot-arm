@@ -65,5 +65,68 @@ class TrainerTest(unittest.TestCase):
         self.assertEqual(p, {"x": 50.0, "y": 200.0, "z": 150.0, "angle": 0.0})
 
 
+class RealArmTest(unittest.TestCase):
+    """With an exe: the sticks set a target, a worker moves the real arm there in short moves, and the target never runs far ahead."""
+
+    class Mover:
+        def __init__(self, arm):
+            self.arm, self.moves = arm, []
+
+        def run(self, steps, job=""):
+            self.moves.append(dict(steps[0]))
+            self.arm.set_pose({k: steps[0][k] for k in ("x", "y", "z", "angle")})
+
+    def make(self):
+        self.arm = V.VirtualArm()
+        self.mover = self.Mover(self.arm)
+        self.errors = []
+        self.busy, self.wire = False, UP
+        return T.Trainer(self.arm, lambda: self.busy, lambda: (self.wire, 0.0), mover=self.mover, on_error=self.errors.append)
+
+    def test_target_stays_close_to_the_real_arm(self):
+        t = self.make()
+        for _ in range(200):                                   # 4 s of stick with no move done: the arm has not moved
+            t.tick(0.02)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
+        self.assertLessEqual(T._dist(t.pose, self.arm.get_pose()), T.MAX_LEAD_MM + 1)
+
+    def test_the_worker_moves_the_real_arm_to_the_target(self):
+        t = self.make()
+        for _ in range(30):
+            t.tick(0.02)
+        self.assertTrue(t.drive())
+        self.assertEqual(self.mover.moves[0]["y"], t.pose["y"])
+        self.assertEqual(self.arm.get_pose()["y"], t.pose["y"])
+        self.assertFalse(t.drive())                            # already there
+
+    def test_nothing_moves_while_a_job_runs(self):
+        t = self.make()
+        for _ in range(30):
+            t.tick(0.02)
+        self.busy = True
+        self.assertFalse(t.drive())
+
+    def test_a_failed_move_is_reported_and_the_target_falls_back(self):
+        t = self.make()
+        for _ in range(30):
+            t.tick(0.02)
+
+        def boom(steps, job=""):
+            raise RuntimeError("exe failed")
+        self.mover.run = boom
+        t.drive()
+        self.assertEqual(len(self.errors), 1)
+        self.assertEqual(t.pose, self.arm.get_pose())
+
+    def test_after_a_job_the_sticks_carry_on_from_where_the_job_left_the_arm(self):
+        t = self.make()
+        self.busy = True
+        t.tick(0.02)
+        self.arm.set_pose({"x": 30.0, "y": 220.0, "z": 180.0, "angle": 0.0})
+        self.busy, self.wire = False, None
+        t.tick(0.02)
+        self.assertEqual(t.pose, {"x": 30.0, "y": 220.0, "z": 180.0, "angle": 0.0})
+
+
 if __name__ == "__main__":
     unittest.main()

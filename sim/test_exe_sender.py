@@ -63,14 +63,18 @@ class ExeSenderTests(unittest.TestCase):
         self.assertEqual(msg["EndPoint"], {"x": 10, "y": 250, "z": 200, "toolDegrees": 0.0})
         self.assertEqual(r.calls[1][1]["StartPoint"], {"x": 10, "y": 250, "z": 200, "toolDegrees": 0.0})      # each move starts where the last one ended
         self.assertEqual((r.calls[1][1]["EndPoint"]["toolDegrees"], r.calls[1][1]["speed"]), (-90, 10))
-        self.assertEqual(sorted(msg), ["EndPoint", "SamplesPerMM", "StartPoint", "Tool", "speed"])     # no AngleLimits unless set: his code takes 0/0 as hard limits
+        self.assertEqual(sorted(msg), ["AngleLimits", "EndPoint", "SamplesPerMM", "StartPoint", "Tool", "speed"])
         self.assertEqual(msg["Tool"], 0)
+        self.assertEqual(msg["AngleLimits"]["S3"], {"Min": 0, "Max": 180})
 
-    def test_angle_limits_are_sent_only_when_asked_for(self):
+    def test_a_move_to_where_the_arm_is_believed_to_be_is_skipped_unless_forced(self):
         r = Recorder()
-        lim = {j: {"Min": 0, "Max": 180} for j in ("S1", "S2", "S3", "S4")}
-        sender(r, limits=lim).run([step(10, 250, 200)], "j")
-        self.assertEqual(r.calls[0][1]["AngleLimits"]["S3"], {"Min": 0, "Max": 180})
+        sender(r).run([step(0, 250, 200)], "j")                                       # HOME is (0, 250, 200): no move, no exe run
+        self.assertEqual(len(r.calls), 0)
+        r = Recorder()
+        sender(r).run([dict(step(0, 250, 200), force=True), step(0, 250, 200)], "j")   # forced: sent once; the next identical step is still skipped
+        self.assertEqual(len(r.calls), 1)
+        self.assertEqual(r.calls[0][1]["StartPoint"], r.calls[0][1]["EndPoint"])
 
     def test_the_temp_file_is_removed_afterwards(self):
         paths = []
@@ -146,6 +150,19 @@ class ExeSenderTests(unittest.TestCase):
                 LL.ExeSender([sys.executable, bad], lambda: dict(HOME)).run([step(42, 250, 200)], "j")
             self.assertEqual(cm.exception.code, "EXE_FAILED")
             self.assertIn("port busy", cm.exception.detail)
+
+    def test_stdin_mode_feeds_the_real_exes_input_json_then_baud_then_port(self):
+        """Sam's real exe (main.cpp) reads one JSON value, then the baud rate, then the port, all from stdin; it takes no arguments."""
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "stdin_exe.py")
+            out = os.path.join(d, "seen.json")
+            with open(fake, "w") as f:
+                f.write("import json,sys\nlines=sys.stdin.read().split('\\n')\nj=json.loads(lines[0])\n"
+                        "json.dump([j['EndPoint']['x'],j['AngleLimits']['S1'],lines[1],lines[2],sys.argv[1:]],open(%r,'w'))\n" % out)
+            s = LL.ExeSender([sys.executable, fake], lambda: dict(HOME), baud=115200, port="COM5", stdin="{json}\n{baud}\n{port}\n")
+            s.run([step(42, 250, 200)], "j")
+            with open(out) as f:
+                self.assertEqual(json.load(f), [42, {"Min": 0, "Max": 180}, "115200", "COM5", []])
 
     def test_server_exe_mode_builds_a_front_door_whose_state_is_the_twins(self):
         import server

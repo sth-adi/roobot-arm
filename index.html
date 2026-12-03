@@ -142,6 +142,11 @@
         </div>
 
         <div class="status-row">
+            <span>Robot link</span>
+            <strong id="robotLink">Checking...</strong>
+        </div>
+
+        <div class="status-row">
             <span>Operating mode</span>
             <strong id="mode">Unknown</strong>
         </div>
@@ -214,6 +219,14 @@
             class="return"
             onclick="ReturnKey()">
             Return Key
+        </button>
+    </section>
+
+    <section class="panel" id="HomePanel">
+        <h2>Home</h2>
+
+        <button class="home" id="homeButton" onclick="GoHome()">
+            Send arm to home
         </button>
     </section>
 
@@ -371,6 +384,11 @@
         const select = document.getElementById("KeySelect");
         if (!select.value) { showReply({ kind: "error", message: "No key is currently available to fetch." }); return; }
         armSend({ action: "fetch", key: Number(select.value) });
+    }
+
+    // A button: no AI, no confirmation. The arm goes home by the safe route (up to travel height, across, down).
+    function GoHome() {
+        armSend({ action: "home" });
     }
 
     function ReturnKey() {
@@ -737,8 +755,25 @@
         }
     }
 
+    // Which arm this page drives and whether it can really move. Read-only.
+    async function refreshRobotLink() {
+        const el = document.getElementById("robotLink");
+        let text = "Unknown", colour = "#64748b";
+        try {
+            const l = await (await fetch("/arm/link", { cache: "no-store" })).json();
+            ({
+                virtual:  () => { text = "Virtual arm only (nothing real can move)"; },
+                exe:      () => { text = "Real arm through Sam's exe"; colour = "#15803d"; },
+                off:      () => { text = "Arm control is off"; }
+            }[l.state] || (() => {}))();
+        } catch (e) { text = "Server not reachable"; colour = "#dc2626"; }
+        el.textContent = text;
+        el.style.color = colour;
+    }
+
     async function refreshAll() {
         await Promise.all([
+            refreshRobotLink(),
             checkConnection(),
             refreshStatus(),
             refreshMode()

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "boxes": {
+    "1": {
+      "x": -60.0,
+      "y": 250.0,
+      "z": 120.0,
+      "size": {
+        "w": 40.0,
+        "d": 40.0,
+        "h": 50.0
+      },
+      "taught": true
+    },
+    "2": null,
+    "3": null
+  },
+  "tray": {
+    "x": 0.0,
+    "y": 180.0,
+    "z": 60.0,
+    "size": {
+      "w": 80.0,
+      "d": 60.0,
+      "h": 30.0
+    },
+    "taught": true
+  },
+  "home": [
+    0.0,
+    250.0,
+    250.0,
+    0.0
+  ],
+  "constants": {
+    "safe_clearance_mm": 40.0,
+    "hover_mm": 30.0,
+    "lift_mm": 50.0,
+    "approach_pitch_deg": 0.0,
+    "speed_mm_s": 100.0
+  },
+  "keys": {
+    "1": "box",
+    "2": "box",
+    "3": "box"
+  }
+}

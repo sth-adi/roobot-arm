@@ -271,7 +271,7 @@ def make_front(mode, exe=None):
         arm = virtual.VirtualArm()                   # with an exe: the arm's last known real pose (where its position comes from)
         sender = None
         if exe:
-            sender = lowlevel.ExeSender(exe["cmd"], arm.get_pose, twin=arm, baud=exe.get("baud", 115200), port=exe.get("port", ""))
+            sender = lowlevel.ExeSender(exe["cmd"], arm.get_pose, twin=arm, baud=exe.get("baud", 115200), port=exe.get("port", ""), **({"stdin": exe["stdin"]} if "stdin" in exe else {}))
         door = interface.Frontdoor(boxes.Store(), sender or arm, arm.get_pose)
 
         def packet():
@@ -313,6 +313,14 @@ def _door(method, path, body=b""):
     if path.split("?")[0] == "/arm/state" and code == 200 and isinstance(out, dict):
         out = dict(out, sender=_front["mode"], training=bool(tr and tr.enabled), real=bool(tr and tr.mover))        # which kind of arm is behind the door
     return code, out
+
+
+def arm_link():
+    """Facts for the page's status line: which arm it drives and whether that arm can really move.
+    state: exe (the real arm, through Sam's exe) | virtual (nothing real moves) | off."""
+    mode, tr = _front["mode"], _front["trainer"]
+    real = mode == "exe" or bool(tr and tr.mover)
+    return {"mode": mode, "state": "exe" if real else ("virtual" if mode in ("virtual", "train") else "off")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -375,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
             self._file("index.html", "text/html; charset=utf-8")
         elif self.path == "/Noah.png":
             self._file("Noah.png", "image/png")
+        elif self.path == "/arm/link":
+            self._send(200, arm_link())
         elif self.path.startswith("/arm/") or self.path == "/arm":
             self._send(*_door("GET", self.path))
         elif self.path == "/stream":
@@ -542,13 +552,14 @@ def main():
     p.add_argument("--exe", help="path to Sam's exe, for --ai exe (env: ARM_EXE)", default=os.environ.get("ARM_EXE"))
     p.add_argument("--exe-port", default=os.environ.get("ARM_PORT", ""), help="the board's COM port, passed to the exe")
     p.add_argument("--exe-baud", type=int, default=115200, help="baud rate passed to the exe")
-    p.add_argument("--exe-args", default="", help="extra arguments after the exe's path (Sam's V2 takes none: the JSON, baud and port go on its standard input); {json_file}, {json}, {baud}, {port} are filled in")
+    p.add_argument("--exe-args", default="", help="extra arguments after the exe's path ({json_file}, {json}, {baud}, {port} are filled in). Sam's V2 takes none: the JSON, baud and port go on its standard input, unless the arguments contain one of those {placeholders}")
     args = p.parse_args()
     exe_opts = None
     if args.ai == "exe" or (args.ai == "train" and args.exe):
         if not args.exe:
             p.error("--ai exe needs --exe PATH (or ARM_EXE)")
-        exe_opts = {"cmd": [args.exe] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud}
+        exe_opts = {"cmd": [os.path.abspath(args.exe)] + [t.strip(chr(34)) for t in shlex.split(args.exe_args, posix=os.name != "nt")], "port": args.exe_port, "baud": args.exe_baud,
+                    "stdin": None if "{" in args.exe_args else "{json}\n{baud}\n{port}\n"}
     _front["door"], _front["mode"] = make_front(args.ai, exe_opts), args.ai
     print("Arm's front door: %s" % {"exe": "Sam's exe (%s, port %s, %d baud), with a virtual twin for its pose" % (args.exe, args.exe_port or "?", args.exe_baud), "train": "training: the controller moves %s" % ("the real arm through Sam's exe" if args.exe else "a virtual arm"),
                                     "virtual": "virtual arm (nothing real can move)", "off": "off"}[args.ai])

@@ -69,7 +69,15 @@ class Frontdoor:
                 return self._answer_pending(rid, self.pending["token"], True)
             if ws and ws & NO and len(ws) <= 4:
                 return self._answer_pending(rid, self.pending["token"], False)
+        try:
+            direct = C.parse_move_to(text)                                      # "move to x 100 y 250 z 80": the person's numbers, no AI involved
+        except C.ContractError as e:
+            return C.reply(rid, "question", "%s." % e, heard=text)
+        if direct is not None:
+            return self._dispatch(rid, direct, "coordinates", text, confirm=self.confirm_text)
         d = self.decide(text, self._state())
+        if d.get("action") == "move_to":                                        # the AI never writes coordinates
+            d = {"action": "ask", "question": "Say the point yourself, like: move to x 100 y 250 z 80.", "by": d.get("by", "keywords")}
         by = d.pop("by", "keywords")
         self._log_decision(text, d, by)
         for k in ("ai_error", "model", "ms", "raw", "overrides", "sent", "briefing"):
@@ -104,12 +112,23 @@ class Frontdoor:
     def needs_check(self):
         return bool(self.runner.uncertain)
 
+    def _begin(self, a, recovery=False):
+        """Start a job and make it the current one. The current job is set BEFORE it starts: a fast job can finish before start() returns,
+        and _status must already know which action it belongs to (the key's place is recorded there, and the next queued step is chosen)."""
+        prev = self.current
+        self.current = {"job": None, "action": a}                              # _status adopts the id from the first status of the job
+        try:
+            job = self.runner.start(a, recovery=True) if recovery else self.runner.start(a)
+        except Exception:
+            self.current = prev
+            raise
+        self.current["job"] = job
+        return job
+
     def recover(self):
         """A person pressed Recover: go home by the normal safe route (up to travel height, across, down) from the last pose the computer knows.
         It is the only motion allowed while needs_check is set, and it clears the flag when it finishes cleanly."""
-        job = self.runner.start({"action": "go_home"}, recovery=True)
-        self.current = {"job": job, "action": {"action": "go_home"}}
-        return job
+        return self._begin({"action": "go_home"}, recovery=True)
 
     def at_home(self):
         """A person says they have put the arm at home by hand: the computer's idea of the pose is reset to home and the flag cleared."""
@@ -193,11 +212,10 @@ class Frontdoor:
             self.pending = {"token": tok, "action": a, "by": by, "heard": heard, "expires": self.clock() + CONFIRM_TTL_S}
             return C.reply(rid, "confirm", "%s? Say yes to go ahead, or no to cancel." % self._describe(a), action=a, by=by, token=tok, heard=heard)
         try:
-            job = self.runner.start(a)
+            job = self._begin(a)
         except (J.JobError, C.ContractError) as e:
             return C.reply(rid, "error", e.args[0], action=a, by=by, heard=heard,
                            error={"code": getattr(e, "code", "BAD_REQUEST"), "title": e.args[0], "detail": getattr(e, "detail", ""), "hint": getattr(e, "hint", "")})
-        self.current = {"job": job, "action": a}
         if kind == "move_by":
             self.last_move = {k: a[k] for k in ("dx", "dy", "dz")}
         return C.reply(rid, "started", "%s: started." % self._describe(a), action=a, job=job, by=by, heard=heard)
@@ -241,13 +259,13 @@ class Frontdoor:
             return C.reply(rid, "confirm", "%d steps, one after the other: %s. Say yes to go ahead, or no to cancel." % (len(steps), listing),
                            action=a, by=by, token=tok, heard=heard)
         first = steps[0]
+        self.queue = list(steps[1:])                                            # before the first job starts: if it finishes at once, the next step must be there
         try:
-            job = self.runner.start(first)
+            job = self._begin(first)
         except (J.JobError, C.ContractError) as e:
+            self.queue = []
             return C.reply(rid, "error", e.args[0], action=a, by=by, heard=heard,
                            error={"code": getattr(e, "code", "BAD_REQUEST"), "title": e.args[0], "detail": getattr(e, "detail", ""), "hint": getattr(e, "hint", "")})
-        self.current = {"job": job, "action": first}
-        self.queue = list(steps[1:])
         return C.reply(rid, "started", "Step 1 of %d: %s. %d more will follow." % (len(steps), self._describe(first), len(steps) - 1), action=a, job=job, by=by, heard=heard)
 
     def _advance(self, finished_job):
@@ -267,8 +285,7 @@ class Frontdoor:
                 return
             nxt = self.queue.pop(0)
         try:
-            job = self.runner.start(nxt)
-            self.current = {"job": job, "action": nxt}
+            self._begin(nxt)
         except (J.JobError, C.ContractError):
             self.queue = []
 
@@ -381,6 +398,8 @@ class Frontdoor:
     # ---- what happened to the job (called from the job thread) ----
     def _status(self, p):
         cur = self.current
+        if cur and cur["job"] is None:                                         # the first status of the job just started is its "queued"
+            cur["job"] = p["job"]
         if cur and p["job"] == cur["job"] and p["status"] in ("done", "failed", "stopped"):
             a = cur["action"]
             if a["action"] in ("fetch_key", "return_key"):

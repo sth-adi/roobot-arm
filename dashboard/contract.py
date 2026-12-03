@@ -13,15 +13,21 @@ Outbound (us -> page), the placeholder:
 The AI's answer, and the only things it can ask for (validate_action refuses everything else):
     fetch_key(key 1-3), return_key(key 1-3), go_home, stop, magnet(on), status, move_by(dx, dy, dz; small, never for keys), ask(question)
 It never writes coordinates, angles or packets: code does the maths after this point.
+move_to(x, y, z[, angle]) is the one action with absolute coordinates. It is NOT in the AI's menu: the numbers come from the person's own words
+(parse_move_to below, or a button/page sending them) and the front door refuses it if the AI ever returns it.
 """
 import math
+import re
 
 VERSION = 1
 STATUSES = ("queued", "running", "done", "failed", "stopped")
 KEYS = (1, 2, 3)
 MOVE_MAX_MM = 100.0                        # same limit as dashboard/preflight.py: per command, total distance
 MAX_TEXT = 500
-MENU = ("fetch_key", "return_key", "go_home", "stop", "magnet", "status", "move_by", "ask", "plan")
+MENU = ("fetch_key", "return_key", "go_home", "stop", "magnet", "status", "move_by", "ask", "plan")   # what the AI may choose
+ACTIONS = MENU + ("move_to",)                                                                   # what validate_action accepts (move_to: person's numbers only)
+MOVE_TO_XY_MAX = 600.0                     # |x| and y within this many mm of the base; the planner then checks real reach and joint limits
+MOVE_TO_Z = (10.0, 500.0)                  # tip height above the table; same 10 mm floor as dashboard/preflight.py
 CARE = ("normal", "gentle")                          # how carefully a key is handled; gentle slows the route (routes.CARE_FACTOR)
 PLAN_MAX_STEPS = 4
 PLAN_ACTIONS = ("fetch_key", "return_key", "go_home")      # the only things a multi-part request may be made of
@@ -60,7 +66,7 @@ def validate_action(a):
     if not isinstance(a, dict):
         raise ContractError("the answer is not an object")
     act = a.get("action")
-    if act not in MENU:
+    if act not in ACTIONS:
         raise ContractError("unknown action %r" % (act,))
     out = {"action": act}
     if act in ("fetch_key", "return_key"):
@@ -88,11 +94,68 @@ def validate_action(a):
                 raise ContractError("a plan step must be one of %s" % (PLAN_ACTIONS,))
             clean.append(validate_action(st))
         out["steps"] = clean
+    elif act == "move_to":
+        x, y, z = (_num(a.get(k), k) for k in ("x", "y", "z"))
+        if abs(x) > MOVE_TO_XY_MAX or abs(y) > MOVE_TO_XY_MAX:
+            raise ContractError("x and y must be within %d mm of the base" % MOVE_TO_XY_MAX)
+        if not MOVE_TO_Z[0] <= z <= MOVE_TO_Z[1]:
+            raise ContractError("z must be between %d and %d mm above the table" % MOVE_TO_Z)
+        out.update(x=x, y=y, z=z)
+        if a.get("angle") is not None:
+            ang = _num(a["angle"], "angle")
+            if not -180.0 <= ang <= 180.0:
+                raise ContractError("angle must be between -180 and 180 degrees")
+            out["angle"] = ang
     elif act == "ask":
         q = a.get("question")
         out["question"] = q.strip()[:200] if isinstance(q, str) and q.strip() else "Which key do you mean: 1, 2 or 3?"
     if isinstance(a.get("reason"), str):
         out["reason"] = a["reason"][:200]
+    return out
+
+
+_N = r"([-+]?\d+(?:\.\d+)?)"
+_U = r"\s*(mm|millimet\w*|cm|centimet\w*)?"
+_VERB = re.compile(r"\b(move|go|goto|send|drive|position|put|take|bring|navigate)\b", re.I)
+_TOPIC = re.compile(r"\b(keys?|box(es)?|tray)\b", re.I)
+_ANGLE = r"angle|pitch|tilt"
+_LABEL = {a: re.compile(r"\b%s\s*(?:=|:|is|at)?\s*%s%s" % (a, _N, _U), re.I) for a in ("x", "y", "z")}
+_ANGLE_RE = re.compile(r"\b(?:%s)\s*(?:=|:|is|at)?\s*%s" % (_ANGLE, _N), re.I)
+_TRIPLE = re.compile(r"\bto\b[^\d+\-]*\(?\s*%s%s\s*[,; ]\s*%s%s\s*[,; ]\s*%s%s\s*\)?" % ((_N, _U) * 3), re.I)
+
+
+def _mm(v, unit):
+    return float(v) * (10.0 if unit and unit.lower().startswith("c") else 1.0)
+
+
+def parse_move_to(text):
+    """'move to x 100 y 250 z 80' / 'go to (100, 250, 80)' / 'move to 10 25 8 cm' -> a validated move_to action, taken from the person's own
+    numbers (millimetres, or cm where written). None when the text is not a go-to-coordinates request (so the AI is asked as usual).
+    Raises ContractError (safe to show) when it is one but incomplete or out of range, e.g. only x and y given."""
+    if not isinstance(text, str) or _TOPIC.search(text) or not _VERB.search(text):
+        return None
+    m = _TRIPLE.search(text)
+    if m:
+        g = m.groups()
+        unit = next((u for u in (g[5], g[3], g[1]) if u), None)               # one unit after the last number applies to all three
+        x, y, z = (_mm(g[i], g[i + 1] or unit) for i in (0, 2, 4))
+        out = {"action": "move_to", "x": x, "y": y, "z": z}
+    else:
+        found = {}
+        for name, rx in _LABEL.items():
+            lm = rx.search(text)
+            if lm:
+                found[name] = (lm.group(1), lm.group(2))
+        if not found:
+            return None
+        if len(found) < 3:
+            raise ContractError("I need all three of x, y and z (millimetres) to move to a point; I only heard %s" % ", ".join(k for k in "xyz" if k in found))
+        out = {"action": "move_to", **{k: _mm(*found[k]) for k in "xyz"}}
+    am = _ANGLE_RE.search(text)
+    if am:
+        out["angle"] = float(am.group(1))
+    out = validate_action(out)
+    out["reason"] = "coordinates given by the person"
     return out
 
 

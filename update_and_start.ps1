@@ -2,7 +2,7 @@
 # Only Python processes running this app's scripts are stopped (launcher, server, controller client), not every python.exe.
 Set-Location -Path $PSScriptRoot
 Write-Host "Stopping old copies of the app..." -ForegroundColor Cyan
-$pattern = 'launch\.py|[\\/ ]server\.py|controller_client|controller_gui'
+$pattern = 'launch\.py|[\\/ ]server\.py'
 Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and $_.Name -match '^(python|pythonw|py)(\d|\.exe)*' -and $_.CommandLine -match $pattern
 } | ForEach-Object {

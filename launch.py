@@ -5,7 +5,6 @@
     python launch.py --exe PATH       # the real arm through Sam's exe
     python launch.py --fake-exe       # the same with a stand-in exe, nothing real moves
 Training is switched on from the user page (Training button): the browser reads the game pad, the sticks move the arm, "Save here" stores where it is.
-    python launch.py --controller     # also open the pygame controller window (the page can read the pad itself)
     python launch.py --local-only     # do not let other devices (a phone) connect
     python launch.py --no-open        # do not open a browser
 
@@ -58,7 +57,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--local-only", action="store_true", help="do not accept connections from other devices")
     ap.add_argument("--no-open", action="store_true")
-    ap.add_argument("--controller", action="store_true", help="also start the controller window (controller_gui.py) instead of using the browser's game pad support")
     ap.add_argument("--server-port", type=int, default=8000)
     ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path")
     ap.add_argument("--fake-exe", action="store_true", help="use src/low_level/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
@@ -72,7 +70,7 @@ def main():
         a.exe, a.exe_args = sys.executable, '"%s"' % os.path.join(ROOT, "src", "low_level", "fake_sam_exe.py")
         a.exe_port = a.exe_port or "FAKE"
     server_url = "http://127.0.0.1:%d" % a.server_port
-    proc, gui = None, None
+    proc = None
     try:
         running = server_build(server_url)
         if running is not None and running != current_server_build():
@@ -108,8 +106,6 @@ def main():
         ip = None if a.local_only else lan_ip()
         if ip:
             print("On your phone (same WiFi): http://%s:%d" % (ip, a.server_port))
-        if a.controller:
-            gui = subprocess.Popen([sys.executable, os.path.join(ROOT, "src", "controller", "controller_gui.py"), "--url", server_url + "/input"], cwd=ROOT)
         if not a.no_open:
             webbrowser.open(server_url + "/")
         if proc:
@@ -119,7 +115,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        for k in (gui, proc):
+        for k in (proc,):
             if k and k.poll() is None:
                 k.terminate()
                 try:

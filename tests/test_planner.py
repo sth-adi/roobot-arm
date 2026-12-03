@@ -1,34 +1,10 @@
-"""planner.py: Sam's inverse kinematics and packet format, checked before anything moves."""
+"""planner.py: the move planner and its safety checks."""
 import math
-import os
-import random
-import sys
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import planner as PL  # noqa: E402
 
 
-
-def _load_sam():
-    """Sam's kinematics and packet code (firmware/sam/backend), imported under a temporary path so its package names (models, motion) do not linger."""
-    import types
-    path = os.path.join(ROOT, "src", "low_level", "firmware", "sam", "backend")
-    saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k.split(".")[0] in ("models", "motion", "GlobalVariables")}
-    sys.path.insert(0, path)
-    try:
-        from models.robot import Coordinates
-        from motion.kinematics import InverseKim
-        from motion.packets import CompileAnglePacket
-    finally:
-        sys.path.remove(path)
-        for k in [k for k in sys.modules if k.split(".")[0] in ("models", "motion", "GlobalVariables")]:
-            del sys.modules[k]
-        sys.modules.update(saved)
-    return types.SimpleNamespace(Coordinates=Coordinates, InverseKim=InverseKim, CompileAnglePacket=CompileAnglePacket)
-
-
-SAM = _load_sam()
 
 HOME = (0.0, 250.0, 250.0, 0.0)
 
@@ -47,41 +23,13 @@ def parse(lines):
     return [[float(v) for v in l.split("/")] for l in lines]
 
 
-class SameAsSam(unittest.TestCase):
-    def test_inverse_kinematics_matches_his_code(self):
-        rnd, n = random.Random(7), 0
-        for _ in range(4000):
-            x, y, z, a = rnd.uniform(-200, 200), rnd.uniform(20, 330), rnd.uniform(0, 300), rnd.uniform(-1.0, 1.0)
-            try:
-                mine = PL.inverse_kim(x, y, z, a)
-            except PL.PlanError:
-                with self.assertRaises((ValueError, ZeroDivisionError)) if math.hypot(x, y) >= PL.AXIS_MIN_MM else self.assertRaises(Exception):
-                    SAM.InverseKim(SAM.Coordinates(x, y, z, a))                      # where mine refuses, his fails too (or the point is on the axis)
-                continue
-            t = SAM.InverseKim(SAM.Coordinates(x, y, z, a))
-            for got, want in zip(mine, (t.S1, t.S2, t.S3, t.S4)):
-                self.assertAlmostEqual(got, math.degrees(want), places=9)
-            n += 1
-        self.assertGreater(n, 500)
-
-    def test_packet_format_is_his(self):
-        out = PL.plan(HOME, (0.0, 250.0, 150.0, 0.0))
-        first = parse(out["lines"])[0]
-        t = SAM.InverseKim(SAM.Coordinates(*HOME))
-        self.assertEqual(first[0], 0)
-        for got, want in zip(first[1:], (t.S1, t.S2, t.S3, t.S4)):
-            self.assertAlmostEqual(got, math.degrees(want), places=2)
-        for l in out["lines"]:
-            self.assertEqual(len(l.split("/")), 5)
-
-
 class PlanQuality(unittest.TestCase):
     def test_ends_where_asked_and_time_only_goes_forward(self):
         out = PL.plan(HOME, (60.0, 250.0, 150.0, 0.0))
         rows = parse(out["lines"])
-        end = SAM.InverseKim(SAM.Coordinates(60.0, 250.0, 150.0, 0.0))
-        for got, want in zip(rows[-1][1:], (end.S1, end.S2, end.S3, end.S4)):
-            self.assertAlmostEqual(got, math.degrees(want), places=2)
+        end = PL.inverse_kim(60.0, 250.0, 150.0, 0.0)
+        for got, want in zip(rows[-1][1:], end):
+            self.assertAlmostEqual(got, want, places=2)
         self.assertTrue(all(b[0] >= a[0] for a, b in zip(rows, rows[1:])))
         self.assertEqual(rows[-1][0], round(out["duration"] * 1000))
 

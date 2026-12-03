@@ -1,7 +1,7 @@
 @echo off
-rem Same, but the arm is driven through a FAKE stand-in for Sam's exe (nothing real moves). Use when you do not have the real arm or his exe.
+rem Starts the app but the arm is driven through a FAKE stand-in for Sam's exe (nothing real moves). Use when you do not have the real arm or his exe.
 rem Starts everything, then opens the user page.
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 set "PY=%USERPROFILE%\anaconda3\python.exe"
 if not exist "%PY%" set "PY=python"
 start "Robot arm (close this window to stop everything)" cmd /k ""%PY%" launch.py --no-open --fake-exe"

@@ -25,3 +25,4 @@ src/low_level/arm_exe/
 
 # tests stay on the developer machine, not in the repo
 tests/
+CLAUDE.md

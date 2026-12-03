@@ -1,6 +1,6 @@
-# Stops any running copy of this app, pulls the latest code from GitHub (branch rarm-core) and starts it again.
+# Stops any running copy of this app, pulls the latest code from GitHub (branch main) and starts it again.
 # Only Python processes running this app's scripts are stopped (launcher, server, controller client), not every python.exe.
-Set-Location -Path $PSScriptRoot
+Set-Location -Path (Join-Path $PSScriptRoot "..\..")
 Write-Host "Stopping old copies of the app..." -ForegroundColor Cyan
 $pattern = 'launch\.py|[\\/ ]server\.py'
 Get-CimInstance Win32_Process | Where-Object {
@@ -13,8 +13,8 @@ Start-Sleep -Seconds 1
 
 Write-Host "Pulling the latest code..." -ForegroundColor Cyan
 git fetch origin
-git checkout rarm-core
-git pull --ff-only origin rarm-core
+git checkout main
+git pull --ff-only origin main
 if ($LASTEXITCODE -ne 0) {
     Write-Host "git pull did not finish (local changes in the way?). Fix that, then run this again." -ForegroundColor Red
     exit 1

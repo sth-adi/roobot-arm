@@ -6,9 +6,9 @@ A customer asks for a key at the car-hire desk. The AI only **picks one action f
 
 | File | What it does |
 |---|---|
-| `Update and Start.bat` | Pulls the latest `rarm-core` from GitHub, then starts the app (practice mode, virtual arm) |
-| `Start UI and AI Monitor (real exe).bat` | Asks for the COM port and drives the real arm through `src\low_level\sam_exe\sam_arm.exe` |
-| `Start UI and AI Monitor (fake exe).bat` | Same with a stand-in exe, nothing real moves |
+| `EXTRAS - not the program/launchers/Start - real arm.bat` | Asks for the COM port and drives the real arm through `src/low_level/sam_exe/sam_arm.exe` |
+| `EXTRAS - not the program/launchers/Start - practice (fake arm).bat` | Same with a stand-in exe, nothing real moves |
+| `EXTRAS - not the program/launchers/Update and Start.bat` | Pulls the latest `main`, then starts the app |
 
 Then open **http://127.0.0.1:8000**. By hand: `python launch.py [--exe PATH --exe-port COM5 | --fake-exe]`. Needs Python. Put `GROQ_API_KEY` in `.env` for the Groq model; without it a keyword fallback chooses the action.
 
@@ -27,7 +27,7 @@ Then open **http://127.0.0.1:8000**. By hand: `python launch.py [--exe PATH --ex
 | `src/high_level_logic/` | `interface.py` front door, `contract.py` message shapes, `routes.py` route generator, `planner.py` safety checks, `jobs.py` job runner and recovery, `trainer.py` training, `virtual.py` pretend arm |
 | `src/key_database/` | `boxes.py` saved coordinates (stored in `.boxes.json`) |
 | `src/low_level/` | `lowlevel.py` `ExeSender`, `sam_exe/` Sam's exe, `firmware/sam/` his source (reference), `fake_sam_exe.py` stand-in with the same stdin interface |
-| `docs/` | SysML diagram, `AI_ROLE.md` what the AI may decide, `LED_INTEGRATION.md` how Theo's Raspberry Pi reads the lamps (`GET /arm/led`) |
+| `EXTRAS - not the program/docs/` | SysML diagram, `AI_ROLE.md` what the AI may decide, `LED_INTEGRATION.md` how Theo's Raspberry Pi reads the lamps (`GET /arm/led`) |
 
 ## Notes
 

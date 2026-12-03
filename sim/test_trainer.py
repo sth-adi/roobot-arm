@@ -22,9 +22,8 @@ class TrainerTest(unittest.TestCase):
             t.tick(dt)
 
     def test_starts_at_home_and_publishes_it(self):
-        t = self.make(None)
-        self.assertEqual(self.arm.get_pose(), t.last)
-        self.assertAlmostEqual(self.arm.get_pose()["y"], 246.7, 1)
+        self.make(None)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
 
     def test_sticks_move_the_arm(self):
         t = self.make()
@@ -32,14 +31,25 @@ class TrainerTest(unittest.TestCase):
         self.run_for(t, 2.0)
         self.assertLess(self.arm.get_pose()["y"], y0 - 20)
 
+    def test_never_leaves_a_pose_the_planner_refuses(self):
+        t = self.make()
+        self.run_for(t, 30.0)                                  # push far past the reach
+        self.assertTrue(T.reachable(self.arm.get_pose()))
+
+    def test_b_goes_home(self):
+        t = self.make()
+        self.run_for(t, 1.0)
+        self.wire = dict(UP, B=True)
+        t.tick(0.02)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
+
     def test_no_packet_or_a_stale_one_means_no_motion(self):
         t = self.make(None)
         self.run_for(t, 1.0)
-        home = self.arm.get_pose()
-        self.assertEqual(home, t.last)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
         t = self.make(UP, age=60.0)
         self.run_for(t, 1.0)
-        self.assertAlmostEqual(self.arm.get_pose()["y"], home["y"], 1)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
 
     def test_controller_is_ignored_while_a_job_runs(self):
         t = self.make(busy=True)
@@ -52,8 +62,7 @@ class TrainerTest(unittest.TestCase):
         self.arm.set_pose({"x": 50.0, "y": 200.0, "z": 150.0, "angle": 0.0})
         t.tick(0.02)
         p = self.arm.get_pose()
-        self.assertAlmostEqual(p["x"], 50.0, 0)
-        self.assertAlmostEqual(p["z"], 150.0, 0)
+        self.assertEqual(p, {"x": 50.0, "y": 200.0, "z": 150.0, "angle": 0.0})
 
 
 if __name__ == "__main__":

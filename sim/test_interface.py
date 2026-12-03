@@ -396,6 +396,10 @@ class MultiStepTest(unittest.TestCase):
         r = f.request(said("yes"))
         self.assertEqual(r["kind"], "started")
         self.wait_idle(f)
+        import time
+        end = time.time() + 10
+        while time.time() < end and f.state()["keys"] != {"1": "tray", "2": "box", "3": "tray"}:      # between two steps the runner is briefly idle
+            time.sleep(0.05)
         self.assertEqual(f.state()["keys"], {"1": "tray", "2": "box", "3": "tray"})
         self.assertEqual([x for x in arm.ran if x.endswith("grab")], ["down to the key:grab"] * 3)                 # fetch 1, fetch 3, and the pick-up from the tray when returning 2
 

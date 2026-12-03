@@ -20,7 +20,7 @@ By hand: `python launch.py [--controller | --exe tools\sam\sam_arm.exe --exe-por
 * `controller_client.py`, `controller_gui.py`: Xbox controller (and its pygame window) used in training mode to move the virtual arm and save points.
 * `tools/sam/`: Sam's exe and notes. `tools/fake_sam_exe.py`: stand-in with the same stdin interface.
 * `firmware/sam/`: Sam's firmware and backend source (reference; `sim/test_planner.py` checks our planner against his kinematics).
-* `sim/`: the firmware model (`armsim.py`) and tests (`python -m pytest -q sim`).
+* `sim/`: tests (`python -m pytest -q sim`).
 * `docs/LED_INTEGRATION.md`: how Theo's Raspberry Pi reads the status lamps (`GET /arm/led`).
 
 ## Notes

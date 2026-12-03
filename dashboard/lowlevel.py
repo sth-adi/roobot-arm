@@ -1,4 +1,4 @@
-"""The sender: how the high-level logic gets a list of steps to the low-level side (the board, which does its own IK now - mirror mode) and waits until
+"""The sender: how the high-level logic gets a list of steps to the low-level side (Sam's exe, or the hub's virtual arm) and waits until
 each is done.
 
 A step is a pose dict {"x", "y", "z", "angle" (degrees), optional "speed" (mm/s), optional "action": "grab" | "release"}.
@@ -14,11 +14,10 @@ ExeSender   Sam's exe: one run per step. His three inputs (the instructions JSON
             end point" form (StartPoint / EndPoint {x, y, z, toolDegrees}, speed, SamplesPerMM, Tool; AngleLimits only if set). A "twin" (a virtual arm) runs the same
             steps alongside so the dashboard can show what the AI is doing (server.py --ai exe; the hub copies the twin's pose onto its viewer).
 HubSender   the same three calls, but to the dashboard hub (dashboard/hub.py: /api/step, /api/step/status, /api/step/stop). The hub's virtual arm is the
-            brain; with mirror mode ARMED the real arm's board follows it, so the end-user page moves the real arm exactly as the dashboard does.
+            brain, so the end-user page and the dashboard move the same virtual arm.
             hub_pose(url) gives the front door the arm's pose from the same place.
 
-(There used to be a SamSender here that drove the real arm through Sam's HTTP backend - removed now that the board does its own IK in mirror mode and
-nothing talks to that backend any more. BackendError lives here, not in a "backend_client" module, because every sender raises it, not just that one did.)
+(There used to be a SamSender here that drove the real arm through Sam's HTTP backend - removed: nothing talks to that backend any more. BackendError lives here, not in a "backend_client" module, because every sender raises it, not just that one did.)
 """
 import json
 import math
@@ -37,7 +36,7 @@ except ImportError:                                    # imported as dashboard.l
 
 
 class BackendError(Exception):
-    """Same fields as the hub's structured errors. The name predates mirror mode (it used to mean "Sam's HTTP backend said no"); now it is just
+    """Same fields as the hub's structured errors. The name is historical (it used to mean "Sam's HTTP backend said no"); now it is just
     "the low-level side (whatever it is) said no", raised by every sender."""
     def __init__(self, code, title, detail="", hint="", uncertain=False):
         super().__init__(title)
@@ -159,7 +158,7 @@ class JsonSender:
 
 
 class HubSender(JsonSender):
-    """Steps go to the dashboard hub, whose virtual arm runs them (and the real arm follows in mirror mode when ARMED). url: e.g. http://127.0.0.1:8765."""
+    """Steps go to the dashboard hub, whose virtual arm runs them (it never moves the real arm). url: e.g. http://127.0.0.1:8765."""
     PATHS = ("/api/step", "/api/step/status", "/api/step/stop")
 
     def __init__(self, url, http=None, **kw):

@@ -1,5 +1,5 @@
-"""The end-user page and the dashboard move the SAME arm: the front door's steps run on the hub's virtual arm (HubSender -> /api/step), which is what the
-real arm's board follows in mirror mode. Real hub, real HTTP, no hardware."""
+"""The end-user page and the dashboard move the SAME arm: the front door's steps run on the hub's virtual arm (HubSender -> /api/step), which never moves
+the real arm. Real hub, real HTTP, no hardware."""
 import os
 import sys
 import threading

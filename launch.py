@@ -101,9 +101,9 @@ def main():
             print("input server already running on :%d" % a.server_port)
         else:
             if a.exe:                                   # Sam's exe route: it holds the COM port, so the hub must not
-                server_cmd = [py, os.path.join(ROOT, "server.py"), "--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
+                server_cmd = [py, os.path.join(ROOT, "server.py"), "--port", str(a.server_port), "--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
             else:
-                server_cmd = [py, os.path.join(ROOT, "server.py"), "--ai", "hub", "--hub-url", hub_url]
+                server_cmd = [py, os.path.join(ROOT, "server.py"), "--port", str(a.server_port), "--ai", "hub", "--hub-url", hub_url]
             kids.append(subprocess.Popen(server_cmd, cwd=ROOT))
             for _ in range(30):
                 if up(server_url + "/health"):

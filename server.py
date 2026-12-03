@@ -44,8 +44,9 @@ dispatched directly and never calls the AI. The "/arm/" prefix names that shared
                      tip is now (or x,y,z) | {"action":"home"} | {"action":"constant","name","value"} | {"action":"key","which":1|2|3,"where":"box"|"tray"|"unknown"}
                      corrects where a key is believed to be | {"action":"preview","kind":"fetch"|"return","key":n} shows the route and its time without
                      moving | {"action":"list"}      GET /arm/boxes   what is saved, where each key is, and what is still missing
-  --ai train (what launch.py uses) lets the controller move the arm so points can be taught; "Save here" stores where it is in .boxes.json. With
-  --exe the real arm follows the sticks through Sam's exe; without it a virtual arm does. --ai exe is jobs only (the sticks do nothing). --ai virtual is a pretend arm with a demo layout; --ai off disables the routes.
+  --ai exe (launch.py --exe) drives the real arm through Sam's exe; --ai train (launch.py alone) is practice with a virtual arm. Both can teach points:
+  the user page's Training switch (POST /arm/training {"on": true}) lets the pad's sticks (POST /input) move the arm, and "Save here" stores where it
+  is in .boxes.json. With the switch off the sticks do nothing. --ai virtual is a pretend arm with a demo layout; --ai off disables the routes.
 
 Run:  python server.py [--host 0.0.0.0] [--port 8000] [--forward-url http://host:port/path] [--ai exe|train|virtual|off]
 """
@@ -70,7 +71,7 @@ def server_stamp(path=None):
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 64 * 1024
 MAX_DOOR_BODY = 8 * 1024
-_front = {"door": None, "mode": "off"}       # the arm's front door (dashboard/interface.py), built by main() / make_front() - buttons and AI requests both go through it
+_front = {"door": None, "mode": "off", "trainer": None}       # the arm's front door (dashboard/interface.py), built by main() / make_front() - buttons and AI requests both go through it
 STALE_S = 1.5   # no input newer than this = the sender is gone
 
 _cmd = {"command": None, "received_at": None, "count": 0}  # latest command from index.html (POST /controller)
@@ -265,24 +266,24 @@ def make_front(mode, exe=None):
     if mode in ("exe", "train"):
         import boxes
         import lowlevel
+        import trainer
         import virtual
         arm = virtual.VirtualArm()                   # with an exe: the arm's last known real pose (where its position comes from)
         sender = None
         if exe:
             sender = lowlevel.ExeSender(exe["cmd"], arm.get_pose, twin=arm, baud=exe.get("baud", 115200), port=exe.get("port", ""))
         door = interface.Frontdoor(boxes.Store(), sender or arm, arm.get_pose)
-        if mode == "train":
-            import trainer
 
-            def packet():
-                with _lock:
-                    d, t = _state["data"], _state["received_at"]
-                return (d, time.time() - t) if d is not None and t else (None, 1e9)
+        def packet():
+            with _lock:
+                d, t = _state["data"], _state["received_at"]
+            return (d, time.time() - t) if d is not None and t else (None, 1e9)
 
-            def failed(e):                           # a stopped or failed move: the arm may be anywhere, so nothing runs until a person says
-                if getattr(e, "uncertain", False):
-                    door.runner.uncertain = True
-            trainer.Trainer(arm, door.runner.busy, packet, mover=sender, on_error=failed).start()
+        def failed(e):                               # a stopped or failed move: the arm may be anywhere, so nothing runs until a person says
+            if getattr(e, "uncertain", False):
+                door.runner.uncertain = True
+        _front["trainer"] = trainer.Trainer(arm, door.runner.busy, packet, mover=sender, on_error=failed)
+        _front["trainer"].start()
         return door
     import virtual
     arm = virtual.VirtualArm()
@@ -296,9 +297,21 @@ def _door(method, path, body=b""):
     if door is None:
         return 503, {"error": "the arm's front door is not running (start the server with --ai train or --ai virtual)"}
     import interface
+    tr = _front["trainer"]
+    if path.split("?")[0] == "/arm/training" and method == "POST":      # the user page's Training switch: {"on": true|false}
+        if tr is None:
+            return 409, {"ok": False, "message": "Training is not available in this mode."}
+        try:
+            on = bool(json.loads(body or b"{}").get("on"))
+        except (ValueError, AttributeError):
+            return 400, {"ok": False, "message": "Expected {\"on\": true|false}."}
+        if on and door.runner.busy():
+            return 409, {"ok": False, "message": "The arm is busy. Wait for the job to finish or stop it first."}
+        tr.set_enabled(on)
+        return 200, {"ok": True, "training": on, "real": tr.mover is not None}
     code, out = interface.handle_http(door, method, path[len("/arm"):] or "/", body)
     if path.split("?")[0] == "/arm/state" and code == 200 and isinstance(out, dict):
-        out = dict(out, sender=_front["mode"])        # which kind of arm is behind the door
+        out = dict(out, sender=_front["mode"], training=bool(tr and tr.enabled), real=bool(tr and tr.mover))        # which kind of arm is behind the door
     return code, out
 
 

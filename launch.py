@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """One tap: starts the input server (it also serves the user page) and opens it.
 
-    python launch.py                  # practice: the controller moves a VIRTUAL arm, "Save here" stores its pose
-    python launch.py --exe PATH --train --controller   # training on the REAL arm through Sam's exe: the sticks move it, "Save here" stores where it is
-    python launch.py --exe PATH       # jobs on the real arm through Sam's exe (the sticks do nothing)
-    python launch.py --fake-exe       # the same with a stand-in exe, nothing real moves (add --train to try the sticks)
-    python launch.py --controller     # also open the controller window (Xbox/PS5 pad) for training
+    python launch.py                  # practice with a VIRTUAL arm (nothing real moves)
+    python launch.py --exe PATH       # the real arm through Sam's exe
+    python launch.py --fake-exe       # the same with a stand-in exe, nothing real moves
+Training is switched on from the user page (Training button): the browser reads the game pad, the sticks move the arm, "Save here" stores where it is.
+    python launch.py --controller     # also open the pygame controller window (the page can read the pad itself)
     python launch.py --local-only     # do not let other devices (a phone) connect
     python launch.py --no-open        # do not open a browser
 
@@ -58,8 +58,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--local-only", action="store_true", help="do not accept connections from other devices")
     ap.add_argument("--no-open", action="store_true")
-    ap.add_argument("--train", action="store_true", help="with --exe: the controller's sticks move the real arm (for teaching box positions)")
-    ap.add_argument("--controller", action="store_true", help="also start the controller window (controller_gui.py) that sends the pad's sticks to the server")
+    ap.add_argument("--controller", action="store_true", help="also start the controller window (controller_gui.py) instead of using the browser's game pad support")
     ap.add_argument("--server-port", type=int, default=8000)
     ap.add_argument("--exe", help="drive the real arm through Sam's exe at this path")
     ap.add_argument("--fake-exe", action="store_true", help="use tools/fake_sam_exe.py instead of the real exe (a stand-in that checks the JSON and waits as long as the move would take; nothing real moves)")
@@ -94,7 +93,7 @@ def main():
             if a.local_only:
                 cmd += ["--host", "127.0.0.1"]
             if a.exe:
-                cmd += ["--ai", "train" if a.train else "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
+                cmd += ["--ai", "exe", "--exe", a.exe, "--exe-port", a.exe_port, "--exe-baud", str(a.exe_baud), "--exe-args", a.exe_args]
             else:
                 cmd += ["--ai", "train"]
             proc = subprocess.Popen(cmd, cwd=ROOT)

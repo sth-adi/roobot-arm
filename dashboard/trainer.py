@@ -2,9 +2,10 @@
 
 The pose is dead-reckoned (the arm cannot report where it is) and every position is checked with the same planner the jobs use (Sam's inverse
 kinematics and joint limits), so a spot you can reach here is one a job can plan to.
-  * With no exe (python launch.py): a virtual arm follows the sticks instantly. Nothing real moves.
-  * With Sam's exe (python launch.py --exe ... --train): a worker sends the real arm, through the exe, to the latest stick target in short moves.
+  * With no exe (python launch.py, practice): a virtual arm follows the sticks instantly. Nothing real moves.
+  * With Sam's exe (python launch.py --exe ...): a worker sends the real arm, through the exe, to the latest stick target in short moves.
     The saved position is where the real arm last arrived, and the target never runs more than MAX_LEAD_MM ahead of it.
+The page's Training switch turns it on and off (set_enabled): off, the sticks do nothing.
 After a job, or when a stop leaves the position uncertain, the sticks carry on from where the arm is."""
 import math
 import threading
@@ -51,11 +52,18 @@ class Trainer:
         self.arm, self.busy, self.get_packet, self.mover, self.on_error, self.dt = arm, busy, get_packet, mover, on_error, 1.0 / hz
         self.pose = dict(HOME)                              # where the sticks want the arm
         self.was_busy = False
+        self.enabled = False                                # off until the user page's Training switch is on
         self.stop = threading.Event()
         if not mover:
             self.arm.set_pose(self.pose)
 
+    def set_enabled(self, on):
+        self.enabled = bool(on)
+        self.pose = self.arm.get_pose()                     # start from where the arm is; nothing jumps
+
     def tick(self, dt):
+        if not self.enabled:
+            return
         busy = self.busy()
         if busy:
             self.was_busy = True
@@ -88,7 +96,7 @@ class Trainer:
 
     def drive(self):
         """Real arm only: one exe move at a time to the latest target."""
-        if self.busy() or _dist(self.pose, self.arm.get_pose()) < MIN_MOVE_MM:
+        if not self.enabled or self.busy() or _dist(self.pose, self.arm.get_pose()) < MIN_MOVE_MM:
             return False
         step = dict(self.pose, speed=MOVE_MM_S, label="training move")
         try:

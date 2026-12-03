@@ -219,7 +219,7 @@
 
     <section class="panel training-only" id="TrainingPanel">
         <h2>Training: teach where things are</h2>
-        <p class="muted">Nothing here moves the arm. Move the arm to a spot yourself (controller or dashboard), then save it. The arm uses these saved spots for every Request and Return.</p>
+        <p class="muted"><strong id="padStatus">Looking for a controller...</strong> Hold a stick to move the arm (left stick: across and forward/back, right stick: up/down and tool angle, B: home), then save the spot. Press any pad button first if it is not found. The arm uses these saved spots for every Request and Return.</p>
 
         <div class="status-row">
             <span>Arm is at</span>
@@ -287,7 +287,6 @@
         </div>
         <button class="teach-btn secondary" onclick="teachPreview()">Show route and time</button>
 
-        <p class="muted"><a id="dashLink" href="#" target="_blank" rel="noopener">Open the dashboard</a> to move the arm to a spot.</p>
     </section>
 
     <section class="panel" id="StopPanel">
@@ -489,20 +488,66 @@
     let trainingMode = false;
     let teachTimer = null;
 
-    function setTrainingMode(on) {
-        trainingMode = !!on;
+    // The game pad is read here in the browser (standard mapping) and sent to /input in the same format as controller_client.py.
+    // The server only lets it move the arm while Training is on.
+    let padTimer = null, padBusy = false;
+
+    function padRead() {
+        const pads = (navigator.getGamepads ? navigator.getGamepads() : []) || [];
+        const pad = Array.from(pads).find(function (p) { return p && p.connected; });
+        const status = document.getElementById("padStatus");
+        if (!pad) { status.textContent = "No controller found."; return null; }
+        status.textContent = "Controller: " + pad.id.slice(0, 40) + ".";
+        const b = function (i) { return !!(pad.buttons[i] && pad.buttons[i].pressed); };
+        return { LSX: pad.axes[0] || 0, LSY: pad.axes[1] || 0, RSX: pad.axes[2] || 0, RSY: pad.axes[3] || 0, A: b(0), B: b(1), X: b(2), Y: b(3) };
+    }
+
+    async function padSend() {
+        const state = padRead();
+        if (!state || padBusy) { return; }
+        padBusy = true;
+        try { await fetch("/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state) }); } catch (error) { /* the server is down: the next tick tries again */ }
+        padBusy = false;
+    }
+
+    async function setTrainingMode(on) {
+        on = !!on;
+        if (on === trainingMode) { return; }
+        if (on) {
+            let real = false;
+            try { real = !!((await (await fetch("/arm/state")).json()).real); } catch (error) { /* unknown: treat as not real */ }
+            if (real && !confirm("The REAL arm will move with the controller. It must be at home now. Keep clear of it. Continue?")) { return; }
+        }
+        const r = await teachTraining(on);
+        if (!r.ok) { showReply({ kind: "error", message: r.message || "Could not change training mode." }); return; }
+        trainingMode = on;
         document.body.classList.toggle("training", trainingMode);
         document.getElementById("modeNormal").classList.toggle("on", !trainingMode);
         document.getElementById("modeTraining").classList.toggle("on", trainingMode);
         if (history.replaceState) { history.replaceState(null, "", trainingMode ? "#training" : location.pathname + location.search); }
         clearInterval(teachTimer);
+        clearInterval(padTimer);
         if (trainingMode) {
-            document.getElementById("dashLink").href = location.protocol + "//" + location.hostname + ":8765/#/control";
             refreshTeach();
             teachTimer = setInterval(refreshTeach, 1000);
+            padTimer = setInterval(padSend, 33);
         }
-        showReply({ kind: "answer", message: trainingMode ? "Training mode: requests are paused. Nothing here moves the arm." : "Normal use." });
+        showReply({ kind: "answer", message: trainingMode ? (r.real ? "Training mode: the real arm follows the controller. Requests are paused." : "Training mode (practice arm): the controller moves a virtual arm. Requests are paused.") : "Normal use." });
     }
+
+    async function teachTraining(on) {
+        try {
+            const response = await fetch("/arm/training", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: on }) });
+            return (await response.json()) || { ok: false, message: "No answer." };
+        } catch (error) {
+            return { ok: false, message: "Could not reach the server: " + error.message };
+        }
+    }
+
+    // Leaving the page switches training off, so the sticks cannot keep moving the arm.
+    window.addEventListener("pagehide", function () {
+        if (trainingMode && navigator.sendBeacon) { navigator.sendBeacon("/arm/training", new Blob([JSON.stringify({ on: false })], { type: "application/json" })); }
+    });
 
     async function teachPost(body) {
         try {

@@ -274,6 +274,36 @@ class PageAndArm(unittest.TestCase):
         self.assertEqual((code, json.loads(body)["status"]), (200, "done"))
         self.assertEqual(json.loads(self.call("/arm/state")[1])["keys"]["2"], "tray")
 
+    def test_the_training_switch_lets_the_pad_move_the_arm_and_off_stops_it(self):
+        import time
+        server._front["door"], server._front["mode"] = server.make_front("train"), "train"
+        try:
+            self.assertFalse(json.loads(self.call("/arm/state")[1])["training"])
+            pad = {"LSX": 0.0, "LSY": -1.0, "RSX": 0.0, "RSY": 0.0, "A": False, "B": False, "X": False, "Y": False}
+            y0 = json.loads(self.call("/arm/state")[1])["pose"]["y"]
+            for _ in range(10):                                   # training off: the sticks do nothing
+                self.call("/input", pad)
+                time.sleep(0.03)
+            self.assertEqual(json.loads(self.call("/arm/state")[1])["pose"]["y"], y0)
+            code, body, _ = self.call("/arm/training", {"on": True})
+            self.assertEqual((code, json.loads(body)["training"]), (200, True))
+            for _ in range(20):
+                self.call("/input", pad)
+                time.sleep(0.03)
+            st = json.loads(self.call("/arm/state")[1])
+            self.assertTrue(st["training"])
+            self.assertLess(st["pose"]["y"], y0)
+            self.call("/arm/training", {"on": False})
+            y1 = json.loads(self.call("/arm/state")[1])["pose"]["y"]
+            for _ in range(10):
+                self.call("/input", pad)
+                time.sleep(0.03)
+            self.assertEqual(json.loads(self.call("/arm/state")[1])["pose"]["y"], y1)
+            self.assertEqual(self.call("/arm/training", b"nope")[0], 400)
+        finally:
+            server._front["trainer"].stop.set()
+            server._front["trainer"] = None
+
     def test_typed_text_is_confirmed_before_anything_moves(self):
         door = server._front["door"] = server.make_front("virtual")
         door.decide = lambda text, state: {"action": "fetch_key", "key": 3, "by": "keywords"}

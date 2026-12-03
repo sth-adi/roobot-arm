@@ -380,10 +380,15 @@ class MultiStepTest(unittest.TestCase):
 
     def wait_idle(self, f, timeout=10):
         import time
-        end = time.time() + timeout
-        while time.time() < end and (f.queue or f.runner.busy()):
-            time.sleep(0.05)
-        time.sleep(0.2)
+        end, idle_since = time.time() + timeout, None
+        while time.time() < end:                                    # idle for 0.3 s running: between two steps the runner is briefly idle
+            if f.queue or f.runner.busy():
+                idle_since = None
+            elif idle_since is None:
+                idle_since = time.time()
+            elif time.time() - idle_since >= 0.3:
+                return
+            time.sleep(0.02)
 
     def test_it_is_confirmed_once_as_a_list_then_run_in_order(self):
         f, arm = door()

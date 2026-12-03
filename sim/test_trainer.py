@@ -15,7 +15,9 @@ class TrainerTest(unittest.TestCase):
     def make(self, wire=UP, age=0.0, busy=False):
         self.arm = V.VirtualArm()
         self.busy, self.wire, self.age = busy, wire, age
-        return T.Trainer(self.arm, lambda: self.busy, lambda: (self.wire, self.age))
+        t = T.Trainer(self.arm, lambda: self.busy, lambda: (self.wire, self.age))
+        t.set_enabled(True)
+        return t
 
     def run_for(self, t, seconds, dt=0.02):
         for _ in range(int(seconds / dt)):
@@ -24,6 +26,15 @@ class TrainerTest(unittest.TestCase):
     def test_starts_at_home_and_publishes_it(self):
         self.make(None)
         self.assertEqual(self.arm.get_pose(), T.HOME)
+
+    def test_the_sticks_do_nothing_until_training_is_switched_on(self):
+        t = self.make()
+        t.set_enabled(False)
+        self.run_for(t, 1.0)
+        self.assertEqual(self.arm.get_pose(), T.HOME)
+        t.set_enabled(True)
+        self.run_for(t, 1.0)
+        self.assertNotEqual(self.arm.get_pose(), T.HOME)
 
     def test_sticks_move_the_arm(self):
         t = self.make()
@@ -81,7 +92,9 @@ class RealArmTest(unittest.TestCase):
         self.mover = self.Mover(self.arm)
         self.errors = []
         self.busy, self.wire = False, UP
-        return T.Trainer(self.arm, lambda: self.busy, lambda: (self.wire, 0.0), mover=self.mover, on_error=self.errors.append)
+        t = T.Trainer(self.arm, lambda: self.busy, lambda: (self.wire, 0.0), mover=self.mover, on_error=self.errors.append)
+        t.set_enabled(True)
+        return t
 
     def test_target_stays_close_to_the_real_arm(self):
         t = self.make()
